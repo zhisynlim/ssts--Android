@@ -13,10 +13,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: ios-unsigned-ipa-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build-ipa:
     name: Build 随心听书 (unsigned IPA)
