@@ -9,6 +9,11 @@ on:
       - 'ios/**'
       - '.github/workflows/ios-unsigned-ipa.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label'
+        required: false
+        default: 'macos-26-intel'
 
 permissions:
   contents: write
@@ -17,7 +22,7 @@ jobs:
   build-ipa:
     name: Build 随心听书 (unsigned IPA)
     # macos-latest 在写这份工作流时对应 Xcode 26 镜像；旧镜像也能通过 #if compiler(>=6.2) 回退编译
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
 
     steps:
@@ -29,8 +34,12 @@ jobs:
           set -e
           ls -d /Applications/Xcode*.app || true
           XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$XCODE_APP" ]; then
+            XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          fi
           if [ -n "$XCODE_APP" ]; then
             echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
           fi
           xcodebuild -version
           swift --version
