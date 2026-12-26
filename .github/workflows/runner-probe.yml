@@ -1,0 +1,26 @@
+name: Runner Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+          - runner: macos-15
+          - runner: macos-26
+          - runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Probe
+        run: |
+          echo "runner=${{ matrix.runner }}"
+          uname -a || true
+          sw_vers || true
+          xcodebuild -version || true
+          ls -d /Applications/Xcode*.app || true
+          command -v xcodegen || true
+          command -v brew || true
