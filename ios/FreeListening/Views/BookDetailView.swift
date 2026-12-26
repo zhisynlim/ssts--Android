@@ -45,9 +45,10 @@ struct BookDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toast($toastMessage)
         .onAppear {
+            // 已有缓存章节时直接展示缓存，不在每次进入详情页都重新抓取几十页目录（避免触发网站限流）。
             if !hasLoaded {
                 hasLoaded = true
-                loadDetail()
+                if episodes.isEmpty { loadDetail() }
             }
         }
         .fullScreenCover(isPresented: $showPlayer) {
@@ -182,6 +183,18 @@ struct BookDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 SectionHeader(title: "章节", subtitle: episodes.isEmpty ? nil : "共 \(episodes.count) 集")
+                if !episodes.isEmpty {
+                    Button {
+                        loadDetail()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(loadingDetail || loadingEpisodes)
+                }
                 if loadingDetail || loadingEpisodes {
                     ProgressView().scaleEffect(0.75)
                 }

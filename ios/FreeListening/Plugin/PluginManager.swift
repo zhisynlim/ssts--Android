@@ -50,8 +50,32 @@ final class PluginManager: ObservableObject {
     }
 
     private let defaults = UserDefaults.standard
-    private let jsQueue = DispatchQueue(label: "com.freelist.plugins.js", qos: .userInitiated)
-    private var runtimes: [String: PluginRuntime] = [:]
+
+    /// 插件 JSContext 不能跨线程并发执行，但不同 JSContext 各自串行执行可以真正并行。
+    /// 分成播放解析、目录详情、搜索三组独立队列池，避免慢源搜索或大量目录翻页卡死音频解析。
+    private final class PluginLane {
+        let id: String
+        let queue: DispatchQueue
+        var runtimes: [String: PluginRuntime] = [:]
+        init(id: String) {
+            self.id = id
+            self.queue = DispatchQueue(label: "com.freelist.plugins.lane." + id, qos: .userInitiated)
+        }
+    }
+
+    private enum LaneGroup {
+        case audio, detail, search
+    }
+
+    private lazy var audioLanes: [PluginLane] = (0..<2).map { PluginLane(id: "audio.\($0)") }
+    private lazy var detailLanes: [PluginLane] = (0..<2).map { PluginLane(id: "detail.\($0)") }
+    private lazy var searchLanes: [PluginLane] = (0..<4).map { PluginLane(id: "search.\($0)") }
+
+    private var allLanes: [PluginLane] { audioLanes + detailLanes + searchLanes }
+    private let schedulingLock = NSLock()
+    private var roundRobin: [String: Int] = [:]
+    private var lanePending: [String: Int] = [:]
+    private var searchGeneration: Int = 0
 
     private var pluginsDirectory: URL { AppPaths.pluginsDirectory }
 
@@ -89,49 +113,94 @@ final class PluginManager: ObservableObject {
     // MARK: - 加载运行时
 
     func reloadAll() {
-        let list = plugins
+        let list = plugins.filter { $0.enabled }
         let base = pluginsDirectory
-        jsQueue.async {
-            var newRuntimes: [String: PluginRuntime] = [:]
+        invalidateAllLanes()
+        DispatchQueue.global(qos: .userInitiated).async {
             var raw: [String: [[String: Any]]] = [:]
             var errors: [String] = []
-            for plugin in list where plugin.enabled {
-                let dir = base.appendingPathComponent(plugin.dirName, isDirectory: true)
-                let state = PluginHostState(pluginId: plugin.id, directory: dir)
-                state.onLog = { [weak self] msg in self?.appendLog(plugin: plugin.name, message: msg) }
-                state.onToast = { [weak self] msg in self?.appendLog(plugin: plugin.name, message: "提示：" + msg) }
-                do {
-                    let runtime = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: dir, scripts: plugin.scripts, state: state)
-                    newRuntimes[plugin.id] = runtime
-                    raw[plugin.id] = runtime.sourceDescriptors()
-                } catch {
-                    errors.append("\(plugin.name)：\(error.localizedDescription)")
+            let group = DispatchGroup()
+            let lock = NSLock()
+            for plugin in list {
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { group.leave() }
+                    do {
+                        let state = self.makeHostState(plugin: plugin)
+                        let runtime = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: base.appendingPathComponent(plugin.dirName, isDirectory: true), scripts: plugin.scripts, state: state)
+                        let descs = runtime.sourceDescriptors()
+                        lock.lock()
+                        raw[plugin.id] = descs
+                        lock.unlock()
+                    } catch {
+                        lock.lock()
+                        errors.append("\(plugin.name)：\(error.localizedDescription)")
+                        lock.unlock()
+                    }
                 }
             }
-            self.runtimes = newRuntimes
+            group.wait()
             let collected = raw
             let errorList = errors
             DispatchQueue.main.async {
                 self.sources.removeAll()
-                for plugin in list where plugin.enabled {
+                for plugin in list {
                     self.applyDescriptors(pluginId: plugin.id, pluginName: plugin.name, raw: collected[plugin.id] ?? [])
                 }
                 self.reconcileEnabled()
                 self.ready = true
                 for e in errorList { self.appendLog(plugin: "系统", message: e) }
+                self.prewarmLanes()
+            }
+        }
+    }
+
+    private func makeHostState(plugin: InstalledPlugin) -> PluginHostState {
+        let dir = pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true)
+        let state = PluginHostState(pluginId: plugin.id, directory: dir)
+        let pluginName = plugin.name
+        state.onLog = { [weak self] msg in self?.appendLog(plugin: pluginName, message: msg) }
+        state.onToast = { [weak self] msg in self?.appendLog(plugin: pluginName, message: "提示：" + msg) }
+        return state
+    }
+
+    private func invalidateAllLanes() {
+        let group = allLanes
+        for lane in group {
+            lane.queue.async { lane.runtimes.removeAll() }
+        }
+    }
+
+    private func invalidateRuntime(pluginId: String) {
+        let group = allLanes
+        for lane in group {
+            lane.queue.async { lane.runtimes.removeValue(forKey: pluginId) }
+        }
+    }
+
+    private func prewarmLanes() {
+        let list = plugins.filter { $0.enabled }
+        guard !list.isEmpty else { return }
+        let warmTargets: [PluginLane] = [audioLanes[0], detailLanes[0], searchLanes[0]]
+        for lane in warmTargets {
+            lane.queue.async {
+                for plugin in list where lane.runtimes[plugin.id] == nil {
+                    let dir = self.pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true)
+                    let state = self.makeHostState(plugin: plugin)
+                    if let rt = try? PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: dir, scripts: plugin.scripts, state: state) {
+                        lane.runtimes[plugin.id] = rt
+                    }
+                }
             }
         }
     }
 
     private func loadRuntime(plugin: InstalledPlugin, completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
-        let dir = pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true)
-        let state = PluginHostState(pluginId: plugin.id, directory: dir)
-        state.onLog = { [weak self] msg in self?.appendLog(plugin: plugin.name, message: msg) }
-        state.onToast = { [weak self] msg in self?.appendLog(plugin: plugin.name, message: "提示：" + msg) }
-        jsQueue.async {
+        invalidateRuntime(pluginId: plugin.id)
+        DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let runtime = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: dir, scripts: plugin.scripts, state: state)
-                self.runtimes[plugin.id] = runtime
+                let state = self.makeHostState(plugin: plugin)
+                let runtime = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: self.pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true), scripts: plugin.scripts, state: state)
                 let descs = runtime.sourceDescriptors()
                 DispatchQueue.main.async { completion(.success(descs)) }
             } catch {
@@ -321,7 +390,7 @@ final class PluginManager: ObservableObject {
     }
 
     func uninstall(_ plugin: InstalledPlugin) {
-        jsQueue.async { self.runtimes.removeValue(forKey: plugin.id) }
+        invalidateRuntime(pluginId: plugin.id)
         sources.removeAll { $0.pluginId == plugin.id }
         plugins.removeAll { $0.id == plugin.id }
         try? FileManager.default.removeItem(at: pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true))
@@ -347,7 +416,7 @@ final class PluginManager: ObservableObject {
                 }
             }
         } else {
-            jsQueue.async { self.runtimes.removeValue(forKey: updated.id) }
+            invalidateRuntime(pluginId: updated.id)
             sources.removeAll { $0.pluginId == updated.id }
             reconcileEnabled()
         }
@@ -382,14 +451,79 @@ final class PluginManager: ObservableObject {
 
     // MARK: - 插件调用
 
-    private func runtimeCall(sourceId: String, method: String, args: [Any], completion: @escaping (Result<Any, PluginError>) -> Void) {
+    func invalidatePendingSearches() {
+        schedulingLock.lock()
+        searchGeneration += 1
+        schedulingLock.unlock()
+    }
+
+    private func currentSearchGeneration() -> Int {
+        schedulingLock.lock()
+        defer { schedulingLock.unlock() }
+        return searchGeneration
+    }
+
+    private func pickLane(group: LaneGroup) -> PluginLane {
+        let lanes: [PluginLane]
+        switch group {
+        case .audio: lanes = audioLanes
+        case .detail: lanes = detailLanes
+        case .search: lanes = searchLanes
+        }
+        schedulingLock.lock()
+        defer { schedulingLock.unlock() }
+        if group == .search {
+            var best = lanes[0]
+            var bestLoad = Int.max
+            for lane in lanes {
+                let load = (lanePending[lane.id] ?? 0)
+                if load < bestLoad { bestLoad = load; best = lane }
+            }
+            lanePending[best.id, default: 0] += 1
+            return best
+        }
+        let key = group == .audio ? "audio" : "detail"
+        let idx = (roundRobin[key] ?? 0) % lanes.count
+        roundRobin[key] = idx + 1
+        let lane = lanes[idx]
+        lanePending[lane.id, default: 0] += 1
+        return lane
+    }
+
+    private func runtimeCall(sourceId: String, method: String, args: [Any],
+                             laneGroup: LaneGroup,
+                             expectedGeneration: Int? = nil,
+                             completion: @escaping (Result<Any, PluginError>) -> Void) {
         guard let source = sources.first(where: { $0.id == sourceId }) else {
             completion(.failure(.call("找不到听书源")))
             return
         }
-        let pluginId = source.pluginId
-        jsQueue.async {
-            guard let runtime = self.runtimes[pluginId] else {
+        guard let plugin = plugins.first(where: { $0.id == source.pluginId && $0.enabled }) else {
+            completion(.failure(.call("插件未加载，请到插件页重新启用")))
+            return
+        }
+        let lane = pickLane(group: laneGroup)
+        lane.queue.async {
+            defer {
+                self.schedulingLock.lock()
+                self.lanePending[lane.id] = max(0, (self.lanePending[lane.id] ?? 1) - 1)
+                self.schedulingLock.unlock()
+            }
+            if let gen = expectedGeneration, self.currentSearchGeneration() != gen {
+                DispatchQueue.main.async { completion(.failure(.call("搜索已取消"))) }
+                return
+            }
+            if lane.runtimes[plugin.id] == nil {
+                do {
+                    let state = self.makeHostState(plugin: plugin)
+                    let dir = self.pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true)
+                    lane.runtimes[plugin.id] = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: dir, scripts: plugin.scripts, state: state)
+                } catch {
+                    DispatchQueue.main.async { completion(.failure(.runtime("插件加载失败：\(error.localizedDescription)"))) }
+                    return
+                }
+            }
+            guard let runtime = lane.runtimes[plugin.id] else {
                 DispatchQueue.main.async { completion(.failure(.call("插件未加载，请到插件页重新启用"))) }
                 return
             }
@@ -399,7 +533,7 @@ final class PluginManager: ObservableObject {
     }
 
     func categoryMenus(sourceId: String, completion: @escaping (Result<[CategoryMenu], Error>) -> Void) {
-        runtimeCall(sourceId: sourceId, method: "categoryMenus", args: []) { result in
+        runtimeCall(sourceId: sourceId, method: "categoryMenus", args: [], laneGroup: .detail) { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -427,7 +561,7 @@ final class PluginManager: ObservableObject {
     }
 
     func categoryPage(sourceId: String, url: String, completion: @escaping (Result<CategoryPage, Error>) -> Void) {
-        runtimeCall(sourceId: sourceId, method: "categoryPage", args: [url]) { result in
+        runtimeCall(sourceId: sourceId, method: "categoryPage", args: [url], laneGroup: .detail) { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -447,7 +581,8 @@ final class PluginManager: ObservableObject {
     }
 
     func search(sourceId: String, keyword: String, page: Int, completion: @escaping (Result<SearchResult, Error>) -> Void) {
-        runtimeCall(sourceId: sourceId, method: "search", args: [keyword, page]) { result in
+        let gen = currentSearchGeneration()
+        runtimeCall(sourceId: sourceId, method: "search", args: [keyword, page], laneGroup: .search, expectedGeneration: gen) { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -465,7 +600,7 @@ final class PluginManager: ObservableObject {
     }
 
     func bookDetail(sourceId: String, bookUrl: String, completion: @escaping (Result<BookDetailResult, Error>) -> Void) {
-        runtimeCall(sourceId: sourceId, method: "bookDetail", args: [bookUrl]) { result in
+        runtimeCall(sourceId: sourceId, method: "bookDetail", args: [bookUrl], laneGroup: .detail) { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -503,7 +638,7 @@ final class PluginManager: ObservableObject {
     }
 
     func resolveAudio(sourceId: String, episodeUrl: String, completion: @escaping (Result<AudioResolve, Error>) -> Void) {
-        runtimeCall(sourceId: sourceId, method: "audio", args: [episodeUrl]) { result in
+        runtimeCall(sourceId: sourceId, method: "audio", args: [episodeUrl], laneGroup: .audio) { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -528,8 +663,9 @@ final class PluginManager: ObservableObject {
     }
 
     func notifyPlaybackState(_ state: String) {
-        jsQueue.async {
-            for runtime in self.runtimes.values {
+        let lane = audioLanes[0]
+        lane.queue.async {
+            for runtime in lane.runtimes.values {
                 _ = runtime.evaluateString("__notifyPlaybackState('\(state)')")
             }
         }

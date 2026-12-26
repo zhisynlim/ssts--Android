@@ -16,31 +16,40 @@ struct PlayerView: View {
     private let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            background
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let horizontalPad: CGFloat = 24
+            let contentWidth = w - horizontalPad * 2
+            let isCompact = h < 660
+            let coverSide = min(contentWidth - 24, max(180, h * (isCompact ? 0.31 : 0.35)))
+            let toolSpacing: CGFloat = 8
+            let toolWidth = max(48, floor((contentWidth - 4 * toolSpacing) / 5))
 
-            VStack(spacing: 0) {
-                topBar
-                coverArea
-                infoArea
-                    .padding(.top, 14)
-                sliderArea
-                    .padding(.top, 14)
-                controlsRow
-                    .padding(.top, 10)
-                bottomRow
-                    .padding(.top, 16)
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 6)
-            .padding(.bottom, 16)
+            ZStack(alignment: .bottom) {
+                background(width: w, height: h)
 
-            if let error = player.errorMessage {
-                errorBanner(error)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 26)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                if h < 620 {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        column(width: w, contentWidth: contentWidth, isCompact: true, coverSide: coverSide, toolWidth: toolWidth, toolSpacing: toolSpacing)
+                            .frame(width: w)
+                            .padding(.bottom, 16)
+                    }
+                    .frame(width: w, height: h)
+                } else {
+                    column(width: w, contentWidth: contentWidth, isCompact: h < 660, coverSide: coverSide, toolWidth: toolWidth, toolSpacing: toolSpacing)
+                        .frame(width: w, height: h)
+                }
+
+                if let error = player.errorMessage {
+                    errorBanner(error, width: w - 40)
+                        .frame(width: w, alignment: .center)
+                        .padding(.bottom, 110)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
+            .frame(width: w, height: h)
+            .clipped()
         }
         .animation(.easeInOut(duration: 0.25), value: player.errorMessage)
         .environment(\.colorScheme, .dark)
@@ -71,94 +80,148 @@ struct PlayerView: View {
         }
     }
 
+    @ViewBuilder
+    private func column(width: CGFloat, contentWidth: CGFloat, isCompact: Bool, coverSide: CGFloat, toolWidth: CGFloat, toolSpacing: CGFloat) -> some View {
+        VStack(spacing: 0) {
+                    topBar(contentWidth: contentWidth)
+                        .padding(.top, 4)
+
+                    Spacer(minLength: 8)
+
+                    coverArea(side: coverSide)
+                        .frame(width: contentWidth, height: coverSide + 12)
+
+                    infoArea(width: contentWidth)
+                        .padding(.top, isCompact ? 12 : 20)
+
+                    statusLine(width: contentWidth)
+                        .padding(.top, 6)
+
+                    sliderArea(width: contentWidth)
+                        .padding(.top, isCompact ? 4 : 10)
+
+                    controlsRow(width: contentWidth)
+                        .padding(.top, isCompact ? 8 : 14)
+
+                    bottomRow(contentWidth: contentWidth, itemWidth: toolWidth, spacing: toolSpacing)
+                        .padding(.top, isCompact ? 12 : 18)
+
+                    Spacer(minLength: 8)
+                }
+
+    }
+
     // MARK: - 背景
 
-    private var background: some View {
+    private func background(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.13, green: 0.13, blue: 0.16), Color(red: 0.03, green: 0.03, blue: 0.05)],
+            LinearGradient(colors: [Color(red: 0.14, green: 0.14, blue: 0.18), Color(red: 0.04, green: 0.04, blue: 0.07)],
                            startPoint: .top, endPoint: .bottom)
             if let urlString = player.book?.coverUrl, !urlString.isEmpty, let url = URL(string: urlString) {
                 AsyncImage(url: url) { phase in
                     if case .success(let image) = phase {
-                        image.resizable().scaledToFill().blur(radius: 70).opacity(0.62)
+                        image.resizable().scaledToFill().blur(radius: 70).opacity(0.55)
                     }
                 }
             }
-            LinearGradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.25), Color.black.opacity(0.60)],
+            LinearGradient(colors: [Color.black.opacity(0.18), Color.black.opacity(0.30), Color.black.opacity(0.65)],
                            startPoint: .top, endPoint: .bottom)
         }
+        .frame(width: width, height: height)
+        .clipped()
         .ignoresSafeArea()
     }
 
     // MARK: - 顶栏
 
-    private var topBar: some View {
-        HStack {
+    private func topBar(contentWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
             GlassCircleButton(systemImage: "chevron.down", size: 40, iconSize: 15, tint: .white) {
                 dismiss()
             }
-            Spacer()
-            VStack(spacing: 2) {
+            .frame(width: 40, height: 40)
+
+            VStack(spacing: 3) {
                 Text(player.book?.sourceName ?? "正在播放")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(player.book?.title ?? "")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .padding(.horizontal, 12)
-            Spacer()
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+
             GlassCircleButton(systemImage: "list.bullet", size: 40, iconSize: 15, tint: .white) {
                 showChapters = true
             }
+            .frame(width: 40, height: 40)
         }
+        .frame(width: contentWidth, height: 44)
     }
 
     // MARK: - 封面
 
-    private var coverArea: some View {
-        GeometryReader { proxy in
-            let side = min(proxy.size.width, proxy.size.height)
-            CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 28)
-                .frame(width: side, height: side)
-                .shadow(color: .black.opacity(0.5), radius: 32, x: 0, y: 20)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.93)
-                .animation(.spring(response: 0.5, dampingFraction: 0.8), value: player.isPlaying)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .padding(.horizontal, 8)
-        .padding(.top, 10)
+    private func coverArea(side: CGFloat) -> some View {
+        CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 24)
+            .frame(width: side, height: side)
+            .shadow(color: .black.opacity(0.42), radius: 24, x: 0, y: 14)
+            .scaleEffect(player.isPlaying ? 1.0 : 0.96)
+            .animation(.spring(response: 0.5, dampingFraction: 0.8), value: player.isPlaying)
+            .frame(width: side, height: side, alignment: .center)
     }
 
     // MARK: - 标题信息
 
-    private var infoArea: some View {
+    private var metaLine: String {
+        var parts: [String] = []
+        if !player.episodes.isEmpty {
+            parts.append("第 \(player.index + 1) / \(player.episodes.count) 集")
+        }
+        if let artist = player.book?.artist, !artist.isEmpty {
+            parts.append("演播 \(artist)")
+        } else if let author = player.book?.author, !author.isEmpty {
+            parts.append(author)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func infoArea(width: CGFloat) -> some View {
         VStack(spacing: 7) {
             Text(player.currentEpisode?.title ?? "未选择章节")
-                .font(.system(size: 21, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: width, alignment: .center)
 
-            HStack(spacing: 6) {
-                if !player.episodes.isEmpty {
-                    Text("第 \(player.index + 1) / \(player.episodes.count) 集")
-                }
-                if let artist = player.book?.artist, !artist.isEmpty {
-                    Text("· 演播 \(artist)")
-                } else if let author = player.book?.author, !author.isEmpty {
-                    Text("· \(author)")
-                }
-            }
-            .font(.system(size: 13))
-            .foregroundStyle(.white.opacity(0.66))
-            .lineLimit(1)
+            Text(metaLine.isEmpty ? "随心听书" : metaLine)
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.68))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: width, alignment: .center)
         }
-        .frame(maxWidth: .infinity)
+        .frame(width: width, alignment: .center)
+    }
+
+    private func statusLine(width: CGFloat) -> some View {
+        ZStack {
+            if player.isLoading && !player.loadingStage.isEmpty {
+                Text(player.loadingStage)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: width, height: 18)
+        .animation(.easeInOut(duration: 0.2), value: player.loadingStage)
     }
 
     // MARK: - 进度条
@@ -167,59 +230,66 @@ struct PlayerView: View {
         dragTime ?? player.currentTime
     }
 
-    private var sliderArea: some View {
+    private func sliderArea(width: CGFloat) -> some View {
         VStack(spacing: 2) {
             GeometryReader { proxy in
-                let width = proxy.size.width
+                let barWidth = proxy.size.width
                 let total = max(player.duration, 0.001)
                 let value = min(max(0, displayedTime), total)
-                let fraction = player.duration > 0 ? value / total : 0
-                let thumbSize: CGFloat = dragTime != nil ? 18 : 11
+                let fraction = player.duration > 0 ? min(1, max(0, value / total)) : 0
+                let thumbSize: CGFloat = dragTime != nil ? 18 : 12
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.22)).frame(height: 4)
-                    Capsule().fill(Color.white).frame(width: max(4, width * fraction), height: 4)
+                    Capsule()
+                        .fill(Color.white.opacity(0.20))
+                        .frame(width: barWidth, height: 6)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: max(6, barWidth * fraction), height: 6)
                     Circle()
                         .fill(Color.white)
                         .frame(width: thumbSize, height: thumbSize)
                         .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 1)
-                        .offset(x: max(0, min(width - thumbSize, width * fraction - thumbSize / 2)))
+                        .offset(x: max(0, min(barWidth - thumbSize, barWidth * fraction - thumbSize / 2)))
                 }
-                .frame(height: 30)
+                .frame(width: barWidth, height: 30, alignment: .leading)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            guard player.duration > 0, width > 0 else { return }
-                            let f = min(1, max(0, value.location.x / width))
+                            guard player.duration > 0, barWidth > 0 else { return }
+                            let f = min(1, max(0, value.location.x / barWidth))
                             dragTime = f * player.duration
                         }
                         .onEnded { value in
-                            guard player.duration > 0, width > 0 else {
+                            guard player.duration > 0, barWidth > 0 else {
                                 dragTime = nil
                                 return
                             }
-                            let f = min(1, max(0, value.location.x / width))
-                            let target = f * player.duration
+                            let f = min(1, max(0, value.location.x / barWidth))
                             dragTime = nil
-                            player.seek(to: target)
+                            player.seek(to: f * player.duration)
                         }
                 )
             }
-            .frame(height: 30)
+            .frame(width: width, height: 30)
 
-            HStack {
+            HStack(spacing: 0) {
                 Text(TimeFormat.clock(displayedTime))
-                Spacer()
-                Text(player.duration > 0 ? "-" + TimeFormat.clock(max(0, player.duration - displayedTime)) : "--:--")
+                    .frame(width: 110, alignment: .leading)
+                Spacer(minLength: 0)
+                Text(player.duration > 0 ? "-" + TimeFormat.clock(max(0, player.duration - displayedTime)) : TimeFormat.clock(player.duration))
+                    .frame(width: 110, alignment: .trailing)
             }
             .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.72))
+            .foregroundStyle(.white.opacity(0.74))
+            .frame(width: width, height: 18)
         }
+        .frame(width: width)
     }
 
     // MARK: - 播放控制
 
-    private var controlsRow: some View {
+    private func controlsRow(width: CGFloat) -> some View {
         HStack(spacing: 0) {
             Button {
                 player.cyclePlayMode()
@@ -231,14 +301,14 @@ struct PlayerView: View {
                         .frame(height: 22)
                     Text(player.currentBookSettings.playMode.title)
                         .font(.system(size: 9, weight: .medium))
+                        .lineLimit(1)
                 }
                 .foregroundStyle(.white.opacity(0.86))
-                .frame(width: 62, height: 50)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity)
 
             Button {
                 player.skip(by: -settings.seekBackward)
@@ -246,34 +316,30 @@ struct PlayerView: View {
                 skipLabel(prefix: "gobackward", seconds: settings.seekBackward)
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity)
 
             Button {
                 player.toggle()
             } label: {
                 ZStack {
-                    Circle()
-                        .fill(Color.white.opacity(0.14))
-                        .frame(width: 78, height: 78)
                     if player.isLoading {
                         ProgressView()
                             .progressViewStyle(.circular)
                             .tint(.white)
-                            .scaleEffect(1.2)
+                            .scaleEffect(1.15)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 30, weight: .bold))
+                            .font(.system(size: 28, weight: .bold))
                             .foregroundStyle(.white)
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
+                .frame(width: 74, height: 74)
                 .compatGlass(in: Circle(), interactive: true)
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity)
 
             Button {
                 player.skip(by: settings.seekForward)
@@ -281,21 +347,22 @@ struct PlayerView: View {
                 skipLabel(prefix: "goforward", seconds: settings.seekForward)
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity)
 
             Button {
                 player.next()
                 toastMessage = "下一集"
             } label: {
                 Image(systemName: "forward.end.fill")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 62, height: 50)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
         }
+        .frame(width: width, height: 82)
     }
 
     private func skipLabel(prefix: String, seconds: Double) -> some View {
@@ -311,59 +378,68 @@ struct PlayerView: View {
             }
         }
         .foregroundStyle(.white.opacity(0.92))
-        .frame(width: 56, height: 54)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
     }
 
     // MARK: - 底部功能
 
-    private var bottomRow: some View {
-        HStack(spacing: 8) {
-            Menu {
-                ForEach(speedOptions, id: \.self) { speed in
-                    Button {
-                        player.setRate(speed)
-                        toastMessage = "倍速 \(speedText(speed))"
-                    } label: {
-                        if abs(player.rate - speed) < 0.001 {
-                            Label(speedText(speed), systemImage: "checkmark")
-                        } else {
-                            Text(speedText(speed))
+    private func bottomRow(contentWidth: CGFloat, itemWidth: CGFloat, spacing: CGFloat) -> some View {
+        CompatGlassGroup(spacing: spacing) {
+            HStack(spacing: spacing) {
+                Menu {
+                    ForEach(speedOptions, id: \.self) { speed in
+                        Button {
+                            player.setRate(speed)
+                            toastMessage = "倍速 \(speedText(speed))"
+                        } label: {
+                            if abs(player.rate - speed) < 0.001 {
+                                Label(speedText(speed), systemImage: "checkmark")
+                            } else {
+                                Text(speedText(speed))
+                            }
                         }
                     }
+                } label: {
+                    toolLabel(icon: "speedometer", text: speedText(player.rate), active: abs(player.rate - 1.0) > 0.001, width: itemWidth)
                 }
-            } label: {
-                toolLabel(icon: "speedometer", text: speedText(player.rate), active: abs(player.rate - 1.0) > 0.001)
-            }
+                .buttonStyle(.plain)
+                .frame(width: itemWidth, height: 56)
 
-            Button {
-                showSleep = true
-            } label: {
-                toolLabel(icon: "moon.zzz.fill", text: sleepTitle, active: player.sleepMode != .off)
-            }
-            .buttonStyle(.plain)
+                Button {
+                    showSleep = true
+                } label: {
+                    toolLabel(icon: "moon.zzz.fill", text: sleepTitle, active: player.sleepMode != .off, width: itemWidth)
+                }
+                .buttonStyle(.plain)
+                .frame(width: itemWidth, height: 56)
 
-            Button {
-                addBookmark()
-            } label: {
-                toolLabel(icon: "bookmark.fill", text: "加书签", active: false)
-            }
-            .buttonStyle(.plain)
+                Button {
+                    addBookmark()
+                } label: {
+                    toolLabel(icon: "bookmark.fill", text: "加书签", active: false, width: itemWidth)
+                }
+                .buttonStyle(.plain)
+                .frame(width: itemWidth, height: 56)
 
-            Button {
-                showBookmarks = true
-            } label: {
-                toolLabel(icon: "bookmark", text: "书签", active: false)
-            }
-            .buttonStyle(.plain)
+                Button {
+                    showBookmarks = true
+                } label: {
+                    toolLabel(icon: "bookmark", text: "书签", active: false, width: itemWidth)
+                }
+                .buttonStyle(.plain)
+                .frame(width: itemWidth, height: 56)
 
-            Button {
-                showSkipOptions = true
-            } label: {
-                toolLabel(icon: "scissors", text: "片头尾", active: skipOptionsActive)
+                Button {
+                    showSkipOptions = true
+                } label: {
+                    toolLabel(icon: "scissors", text: "片头尾", active: skipOptionsActive, width: itemWidth)
+                }
+                .buttonStyle(.plain)
+                .frame(width: itemWidth, height: 56)
             }
-            .buttonStyle(.plain)
         }
+        .frame(width: contentWidth, height: 56)
     }
 
     private var skipOptionsActive: Bool {
@@ -376,7 +452,7 @@ struct PlayerView: View {
         case .off: return "定时"
         case .minutes: return TimeFormat.clock(Double(player.sleepRemaining))
         case .endOfEpisode: return "本集完"
-        case .episodes: return "剩 \(player.sleepRemaining) 集"
+        case .episodes: return "剩\(player.sleepRemaining)集"
         }
     }
 
@@ -385,25 +461,24 @@ struct PlayerView: View {
         return String(format: "%.2gx", speed)
     }
 
-    private func toolLabel(icon: String, text: String, active: Bool) -> some View {
+    private func toolLabel(icon: String, text: String, active: Bool, width: CGFloat) -> some View {
         let color: Color = active ? settings.accentColor : Color.white.opacity(0.9)
         return VStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(height: 18)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(height: 17)
             Text(text)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.75)
         }
         .foregroundStyle(color)
-        .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .compatGlass(in: Capsule(), interactive: true)
-        .contentShape(Capsule())
+        .frame(width: width, height: 56)
+        .compatGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private func errorBanner(_ message: String) -> some View {
+    private func errorBanner(_ message: String, width: CGFloat) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
@@ -411,6 +486,7 @@ struct PlayerView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.white)
                 .lineLimit(2)
+                .layoutPriority(1)
             Spacer(minLength: 4)
             Button("重试") {
                 player.retry()
@@ -418,10 +494,12 @@ struct PlayerView: View {
             .font(.system(size: 12, weight: .bold))
             .foregroundStyle(.white)
             .buttonStyle(.plain)
+            .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.black.opacity(0.6), in: Capsule())
+        .frame(width: width)
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - 加书签

@@ -569,7 +569,7 @@ function parseHtml(html, baseUrl) {
 
 // ===================== 宿主能力 =====================
 
-var __FL_DEFAULT_AUDIO_RE = /\.(m4a|mp3|m4b|flac|aac|ogg|wav|mp4|aa3|ac3|wma)(\?|$)/i;
+var __FL_DEFAULT_AUDIO_RE = /\.(m4a|mp3|m4b|flac|aac|ogg|wav|mp4|aa3|ac3|wma|m3u8)(\?|$)/i;
 
 function __fl_defaultAudioValidate(url) {
   url = String(url || '');
@@ -627,6 +627,15 @@ var host = {
   getStrings: function (urls, options, concurrency) {
     var out = [];
     if (!urls) return out;
+    if (typeof __nRequestBatch === 'function') {
+      try {
+        var arr = JSON.parse(String(__nRequestBatch(JSON.stringify(urls.map(function (u) { return String(u); })), JSON.stringify(__fl_parseOptions(options) || {}), concurrency || 4)));
+        if (arr && Object.prototype.toString.call(arr) === '[object Array]') {
+          for (var k = 0; k < urls.length; k++) out.push(arr[k] === null || arr[k] === undefined ? null : String(arr[k]));
+          return out;
+        }
+      } catch (eB) {}
+    }
     for (var i = 0; i < urls.length; i++) {
       try {
         var r = __fl_request(urls[i], options);
@@ -732,7 +741,7 @@ var host = {
 
   render: function (url, options) {
     options = __fl_parseOptions(options) || {};
-    var timeout = options.timeout || 25000;
+    var timeout = options.timeout || 16000;
     var deadline = Date.now() + timeout;
     var lastError = null;
     while (Date.now() < deadline) {
@@ -741,7 +750,7 @@ var host = {
           desktop: !!options.desktop,
           nativeUA: !!options.nativeUA,
           script: options.script ? String(options.script) : '',
-          waitMs: 1200
+          waitMs: options.waitMs || 1200
         })));
         var renderResp = null;
         try { renderResp = JSON.parse(rawRender); } catch (eR) {}
@@ -761,14 +770,14 @@ var host = {
         lastError = e;
         if (e && e.cancelled) throw e;
       }
-      host.sleep(1500);
+      host.sleep(700);
     }
     throw lastError || new Error('页面加载超时');
   },
 
   sniff: function (url, options) {
     options = __fl_parseOptions(options) || {};
-    var timeout = options.timeout || 25000;
+    var timeout = options.timeout || 16000;
     var deadline = Date.now() + timeout;
     var validate = typeof options.validate === 'function' ? options.validate : __fl_defaultAudioValidate;
     while (Date.now() < deadline) {
@@ -777,7 +786,7 @@ var host = {
           desktop: !!options.desktop,
           nativeUA: !!options.nativeUA,
           script: options.script ? String(options.script) : '',
-          waitMs: 4500
+          waitMs: options.waitMs || 3500
         })));
         var sniffResp = null;
         try { sniffResp = JSON.parse(json); } catch (eS) {}
@@ -789,7 +798,7 @@ var host = {
           try { if (validate(candidate)) return candidate; } catch (e2) {}
         }
       } catch (e3) {}
-      host.sleep(1200);
+      host.sleep(600);
     }
     throw new Error('没有嗅探到音频地址');
   }

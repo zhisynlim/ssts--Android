@@ -332,6 +332,7 @@ struct SearchView: View {
     // MARK: - 搜索逻辑
 
     private func startSearch() {
+        plugins.invalidatePendingSearches()
         let keyword = queryText.trimmed
         guard !keyword.isEmpty else {
             toastMessage = "先输入书名、作者或主播"

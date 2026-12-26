@@ -134,6 +134,11 @@ final class PluginRuntime {
         }
         ctx.setObject(unsafeBitCast(request, to: AnyObject.self), forKeyedSubscript: "__nRequest" as NSString)
 
+        let requestBatch: @convention(block) (String, String, Int) -> String = { urlsJson, opts, concurrency in
+            return PluginRuntime.performBatch(urlsJSON: urlsJson, optionsJSON: opts, concurrency: concurrency)
+        }
+        ctx.setObject(unsafeBitCast(requestBatch, to: AnyObject.self), forKeyedSubscript: "__nRequestBatch" as NSString)
+
         let status: @convention(block) (String, String) -> Int = { url, opts in
             return PluginRuntime.probeStatus(urlString: url, optionsJSON: opts)
         }
@@ -278,9 +283,11 @@ final class PluginRuntime {
         config.httpCookieStorage = .shared
         config.httpShouldSetCookies = true
         config.httpCookieAcceptPolicy = .always
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.timeoutIntervalForRequest = 25
-        config.timeoutIntervalForResource = 45
+        config.requestCachePolicy = .useProtocolCachePolicy
+        config.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 64 * 1024 * 1024)
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 20
+        config.httpMaximumConnectionsPerHost = 8
         return URLSession(configuration: config)
     }()
 
@@ -291,6 +298,48 @@ final class PluginRuntime {
     }
 
     static func performRequest(urlString: String, optionsJSON: String) -> String {
+        return jsonString(performRequestDict(urlString: urlString, optionsJSON: optionsJSON))
+    }
+
+    /// 批量并行请求（供 bridge.js 的 host.getStrings 使用），返回 [bodyString 或 NSNull] 的 JSON 数组。
+    static func performBatch(urlsJSON: String, optionsJSON: String, concurrency: Int) -> String {
+        guard let data = urlsJSON.data(using: .utf8),
+              let urls = (try? JSONSerialization.jsonObject(with: data)) as? [String],
+              !urls.isEmpty else { return "[]" }
+        let limit = max(1, min(8, concurrency > 0 ? concurrency : 4))
+        var results: [Any] = [Any](repeating: NSNull(), count: urls.count)
+        let lock = NSLock()
+
+        func worker(_ index: Int, _ urlString: String) {
+            let r = performRequestDict(urlString: urlString, optionsJSON: optionsJSON)
+            let status = (r["status"] as? NSNumber)?.intValue ?? (r["status"] as? Int ?? 0)
+            let ok = (r["error"] is NSNull || r["error"] == nil) && status >= 200 && status < 300
+            let body: Any = ok ? (r["body"] as? String ?? "") : NSNull()
+            lock.lock()
+            results[index] = body
+            lock.unlock()
+        }
+
+        if urls.count == 1 || limit == 1 {
+            for (i, u) in urls.enumerated() { worker(i, u) }
+        } else {
+            let group = DispatchGroup()
+            let permits = DispatchSemaphore(value: limit)
+            for (i, u) in urls.enumerated() {
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    permits.wait()
+                    worker(i, u)
+                    permits.signal()
+                    group.leave()
+                }
+            }
+            group.wait()
+        }
+        return jsonString(results)
+    }
+
+    static func performRequestDict(urlString: String, optionsJSON: String) -> [String: Any] {
         var options: [String: Any] = [:]
         if let d = optionsJSON.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
@@ -300,11 +349,21 @@ final class PluginRuntime {
         guard let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
-            return jsonString(["status": 0, "url": urlString, "body": "", "error": "无效的地址：\(urlString)"])
+            return ["status": 0, "url": urlString, "body": "", "error": "无效的地址：\(urlString)"]
         }
 
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         let desktop = (options["desktop"] as? Bool) ?? false
+        let finalOnly = (options["__finalOnly"] as? Bool) ?? false
+        var timeout: TimeInterval = 12
+        if let ms = options["timeoutMs"] as? Double, ms >= 1000 {
+            timeout = ms / 1000.0
+        } else if let t = options["timeout"] as? Double, t > 0 {
+            timeout = t > 200 ? t / 1000.0 : t
+        }
+        timeout = min(20, max(5, timeout))
+        let cachePolicy: NSURLRequest.CachePolicy = finalOnly ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+
+        var request = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: timeout)
         let method = ((options["method"] as? String) ?? "GET").uppercased()
         request.httpMethod = method
 
@@ -341,15 +400,15 @@ final class PluginRuntime {
             }
         }
 
-        let finalOnly = (options["__finalOnly"] as? Bool) ?? false
         let forcedEncoding = options["encoding"] as? String
 
         let sem = DispatchSemaphore(value: 0)
-        var result: [String: Any] = ["status": 0, "url": trimmed, "body": "", "error": "请求失败"]
+        let box = ResultBox()
         let task = httpSession.dataTask(with: request) { data, response, error in
             defer { sem.signal() }
             if let error = error {
-                result = ["status": 0, "url": trimmed, "body": "", "error": error.localizedDescription]
+                box.value = ["status": (response as? HTTPURLResponse)?.statusCode ?? 0,
+                             "url": trimmed, "body": "", "error": error.localizedDescription]
                 return
             }
             let http = response as? HTTPURLResponse
@@ -358,14 +417,18 @@ final class PluginRuntime {
             let raw = data ?? Data()
             let contentType = http?.value(forHTTPHeaderField: "Content-Type")
             let text = finalOnly ? "" : decodeText(data: raw, contentType: contentType, forced: forcedEncoding)
-            result = ["status": statusCode, "url": finalURL, "body": text, "error": NSNull()]
+            box.value = ["status": statusCode, "url": finalURL, "body": text, "error": NSNull()]
         }
         task.resume()
-        if sem.wait(timeout: .now() + 50) == .timedOut {
+        if sem.wait(timeout: .now() + timeout + 3) == .timedOut {
             task.cancel()
-            return jsonString(["status": 0, "url": trimmed, "body": "", "error": "请求超时"])
+            return ["status": 0, "url": trimmed, "body": "", "error": "请求超时"]
         }
-        return jsonString(result)
+        return box.value
+    }
+
+    private final class ResultBox {
+        var value: [String: Any] = [:]
     }
 
     static func probeStatus(urlString: String, optionsJSON: String) -> Int {
@@ -376,7 +439,7 @@ final class PluginRuntime {
         }
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return 0 }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.httpMethod = "GET"
         let desktop = (options["desktop"] as? Bool) ?? false
         if let h = options["headers"] as? [String: Any] {
@@ -396,7 +459,7 @@ final class PluginRuntime {
         probe.onDone = { _ in sem.signal() }
         let task = session.dataTask(with: request)
         task.resume()
-        if sem.wait(timeout: .now() + 20) == .timedOut {
+        if sem.wait(timeout: .now() + 12) == .timedOut {
             task.cancel()
         }
         session.invalidateAndCancel()

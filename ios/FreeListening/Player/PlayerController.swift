@@ -27,6 +27,7 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var duration: Double = 0
     @Published var rate: Double = 1.0
     @Published var errorMessage: String?
+    @Published var loadingStage: String = ""
     @Published var sleepMode: SleepTimerMode = .off
     @Published var sleepRemaining: Int = 0
 
@@ -38,6 +39,8 @@ final class PlayerController: NSObject, ObservableObject {
     private var sleepDeadline: Date?
     private var sleepEpisodesLeft: Int = 0
     private var isResolving = false
+    private var loadGeneration: Int = 0
+    private var bufferWatchdog: DispatchWorkItem?
     private var pendingSeek: Double?
     private var isSeeking = false
     /// 书签跳转时指定本集起始位置（一次性）
@@ -71,11 +74,19 @@ final class PlayerController: NSObject, ObservableObject {
                 guard let self = self else { return }
                 switch player.timeControlStatus {
                 case .playing:
+                    self.isLoading = false
+                    self.loadingStage = ""
                     self.isPlaying = true
                 case .paused:
-                    if !self.isResolving { self.isPlaying = false }
+                    if !self.isResolving {
+                        self.isPlaying = false
+                        if player.currentItem != nil { self.isLoading = false }
+                    }
                 case .waitingToPlayAtSpecifiedRate:
-                    break
+                    if player.currentItem != nil, !self.isResolving {
+                        self.isLoading = true
+                        self.loadingStage = "音频缓冲中…"
+                    }
                 @unknown default:
                     break
                 }
@@ -158,37 +169,67 @@ final class PlayerController: NSObject, ObservableObject {
     private func startLoadingEpisode(resume: Bool) {
         guard let book = book, index >= 0, index < episodes.count else { return }
         let episode = episodes[index]
+        loadGeneration += 1
+        let gen = loadGeneration
+        bufferWatchdog?.cancel()
+        bufferWatchdog = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        player.pause()
         isResolving = true
         isLoading = true
+        isPlaying = false
+        loadingStage = "正在解析播放地址…"
         errorMessage = nil
+        currentTime = 0
+        duration = library.progress(bookId: book.id, episodeUrl: episode.url)?.duration ?? 0
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35) { [weak self] in
+            guard let self = self, self.loadGeneration == gen, self.isResolving else { return }
+            self.loadGeneration += 1
+            self.isResolving = false
+            self.isLoading = false
+            self.isPlaying = false
+            self.loadingStage = ""
+            self.errorMessage = "解析播放地址超时，请点重试（或换一集试试）"
+        }
+
         plugins.resolveAudio(sourceId: book.sourceId, episodeUrl: episode.url) { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self, self.loadGeneration == gen else { return }
             self.isResolving = false
             switch result {
             case .failure(let error):
                 self.isLoading = false
                 self.isPlaying = false
-                self.errorMessage = error.localizedDescription
+                self.loadingStage = ""
+                self.errorMessage = "音频解析失败：" + error.localizedDescription
             case .success(let audio):
-                self.beginPlayback(audio: audio, episode: episode, resume: resume)
+                self.loadingStage = "正在加载音频…"
+                self.beginPlayback(audio: audio, episode: episode, resume: resume, generation: gen)
             }
         }
     }
 
-    private func beginPlayback(audio: AudioResolve, episode: Episode, resume: Bool) {
+    private func beginPlayback(audio: AudioResolve, episode: Episode, resume: Bool, generation: Int) {
+        guard generation == loadGeneration else { return }
         guard let url = URL(string: audio.url) else {
             isLoading = false
+            loadingStage = ""
             errorMessage = "音频地址无效"
             return
         }
         configureAudioSession()
         let s = currentBookSettings
-        let asset: AVURLAsset
-        if audio.headers.isEmpty {
-            asset = AVURLAsset(url: url)
-        } else {
-            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": audio.headers])
+
+        var headers = audio.headers
+        func hasHeader(_ name: String) -> Bool {
+            headers.keys.contains { $0.lowercased() == name.lowercased() }
         }
+        if !hasHeader("User-Agent") { headers["User-Agent"] = PluginRuntime.mobileUA() }
+        if !hasHeader("Referer"), let ref = PluginManager.shared.source(id: book?.sourceId ?? "")?.url, !ref.isEmpty {
+            headers["Referer"] = ref
+        }
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
 
@@ -224,17 +265,21 @@ final class PlayerController: NSObject, ObservableObject {
 
         itemStatusObservation = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
+                    self.bufferWatchdog?.cancel()
+                    self.bufferWatchdog = nil
                     let itemDuration = item.duration.seconds
                     if itemDuration.isFinite && itemDuration > 0 { self.duration = itemDuration }
                     self.isLoading = false
+                    self.loadingStage = ""
                     if let seekTarget = self.pendingSeek {
                         self.pendingSeek = nil
                         let cm = CMTime(seconds: seekTarget, preferredTimescale: 600)
-                        self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                        self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                             DispatchQueue.main.async {
+                                guard let self = self, self.player.currentItem === item else { return }
                                 self.player.playImmediately(atRate: Float(self.rate))
                                 self.isPlaying = true
                                 self.updateNowPlaying()
@@ -248,9 +293,12 @@ final class PlayerController: NSObject, ObservableObject {
                     self.updateNowPlaying()
                     self.plugins.notifyPlaybackState("playing")
                 case .failed:
+                    self.bufferWatchdog?.cancel()
+                    self.bufferWatchdog = nil
                     self.isLoading = false
                     self.isPlaying = false
-                    self.errorMessage = item.error?.localizedDescription ?? "音频加载失败"
+                    self.loadingStage = ""
+                    self.errorMessage = item.error?.localizedDescription ?? "音频加载失败，请重试或换源"
                 case .unknown:
                     break
                 @unknown default:
@@ -258,10 +306,19 @@ final class PlayerController: NSObject, ObservableObject {
                 }
             }
         }
-        if pendingSeek == nil {
-            isLoading = false
-        }
         updateNowPlaying()
+
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self = self, generation == self.loadGeneration,
+                  self.player.currentItem === item, self.isLoading else { return }
+            self.isLoading = false
+            self.isPlaying = false
+            self.loadingStage = ""
+            self.player.pause()
+            self.errorMessage = "音频加载超时，请检查网络后点重试"
+        }
+        bufferWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: watchdog)
     }
 
     // MARK: - 控制
@@ -271,7 +328,7 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func resumePlayback() {
-        guard player.currentItem != nil else {
+        guard player.currentItem != nil, player.currentItem?.status != .failed else {
             if book != nil, !episodes.isEmpty { startLoadingEpisode(resume: true) }
             return
         }
@@ -357,11 +414,7 @@ final class PlayerController: NSObject, ObservableObject {
     /// 当前集加载失败后重试。
     func retry() {
         errorMessage = nil
-        if let item = player.currentItem, item.status != .failed {
-            resumePlayback()
-        } else {
-            startLoadingEpisode(resume: true)
-        }
+        startLoadingEpisode(resume: true)
     }
 
     func setRate(_ newRate: Double) {
@@ -396,6 +449,11 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func stop() {
+        loadGeneration += 1
+        isResolving = false
+        bufferWatchdog?.cancel()
+        bufferWatchdog = nil
+        loadingStage = ""
         fadeTimer?.invalidate()
         fadeTimer = nil
         player.pause()
