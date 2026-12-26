@@ -20,7 +20,8 @@ concurrency:
 jobs:
   build-ipa:
     name: Build 随心听书 (unsigned IPA)
-    runs-on: macos-26
+    # macos-latest 在写这份工作流时对应 Xcode 26 镜像；旧镜像也能通过 #if compiler(>=6.2) 回退编译
+    runs-on: macos-latest
     timeout-minutes: 60
 
     steps:
