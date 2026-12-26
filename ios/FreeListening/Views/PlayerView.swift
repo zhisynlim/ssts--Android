@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 
 struct PlayerView: View {
     @EnvironmentObject private var player: PlayerController

@@ -773,6 +773,21 @@ final class PluginManager: ObservableObject {
     }
 
     /// 把 Swift 字符串安全编码为 JS 字符串字面量
+    /// 通知插件播放状态变化（playing / paused / stopped）
+    func notifyPlaybackState(_ state: String) {
+        let code = "__notifyPlaybackState(" + jsQuoted(state) + ")"
+        let lane = detailLanes[1]
+        lane.queue.async {
+            var seen = Set<ObjectIdentifier>()
+            for runtime in lane.runtimes.values {
+                let id = ObjectIdentifier(runtime)
+                if seen.insert(id).inserted {
+                    _ = runtime.evaluateString(code)
+                }
+            }
+        }
+    }
+
     private func jsQuoted(_ s: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: [s]),
               let arrayText = String(data: data, encoding: .utf8) else { return "\"\"" }
@@ -840,7 +855,7 @@ final class PluginManager: ObservableObject {
                     return
                 }
                 DispatchQueue.main.async {
-                    if out.bool("ok") { completion(.success(out.string("result").isEmpty ? "已登录" : out.string("result"))) }
+                    if out.bool("ok", default: false) { completion(.success(out.string("result").isEmpty ? "已登录" : out.string("result"))) }
                     else { completion(.failure(PluginError.call(out.string("error").isEmpty ? "未登录" : out.string("error")))) }
                 }
             } catch {

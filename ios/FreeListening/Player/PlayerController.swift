@@ -413,6 +413,348 @@ final class PlayerController: NSObject, ObservableObject {
         player.replaceCurrentItem(with: item)
         player.rate = 0
 
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            self?.handleTick(time.seconds)
+        }
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch player.timeControlStatus {
+                case .playing:
+                    self.isLoading = false
+                    self.loadingStage = ""
+                    self.isPlaying = true
+                case .paused:
+                    if !self.isResolving {
+                        self.isPlaying = false
+                        if player.currentItem != nil { self.isLoading = false }
+                    }
+                case .waitingToPlayAtSpecifiedRate:
+                    if player.currentItem != nil, !self.isResolving {
+                        self.isLoading = true
+                        self.loadingStage = "音频缓冲中…"
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            self?.resumePlayback()
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            self?.pause()
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            self?.toggle()
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            self?.next()
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            self?.previous()
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event -> MPRemoteCommandHandlerStatus in
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self?.seek(to: e.positionTime)
+            return .success
+        }
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: settings.seekForward)]
+        center.skipForwardCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            guard let self = self else { return .commandFailed }
+            self.skip(by: self.settings.seekForward)
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: settings.seekBackward)]
+        center.skipBackwardCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            guard let self = self else { return .commandFailed }
+            self.skip(by: -self.settings.seekBackward)
+            return .success
+        }
+    }
+
+    // MARK: - 对外属性
+
+    var currentEpisode: Episode? {
+        guard index >= 0, index < episodes.count else { return nil }
+        return episodes[index]
+    }
+
+    var currentBookSettings: BookPlaybackSettings {
+        guard let book = book else { return BookPlaybackSettings() }
+        return library.settings(for: book.id)
+    }
+
+    // MARK: - 播放入口
+
+    func play(book: Book, episodes: [Episode], index: Int, resume: Bool = true, startAt: Double? = nil) {
+        guard index >= 0, index < episodes.count else { return }
+        let sameEpisode = self.book?.id == book.id && self.currentEpisode?.url == episodes[index].url && player.currentItem != nil
+        self.book = book
+        self.episodes = episodes
+        self.index = index
+        self.startOverride = startAt
+        library.remember(book)
+        let s = library.settings(for: book.id)
+        rate = s.speed
+        volume = s.volume
+        if sameEpisode && startAt == nil {
+            if !isPlaying { resumePlayback() }
+            return
+        }
+        startLoadingEpisode(resume: resume)
+    }
+
+    /// 书架列表右侧播放按钮：直接续播上次进度（没有进度则从第 1 集开始）。
+    func playQuick(book: Book) {
+        library.remember(book)
+        let cached = library.episodes(for: book.id)
+        if !cached.isEmpty {
+            var targetIndex = 0
+            var resume = true
+            if let p = library.lastProgress(bookId: book.id),
+               let idx = cached.firstIndex(where: { $0.url == p.episodeUrl }) {
+                if p.duration > 0 && p.position >= p.duration - 1 && idx + 1 < cached.count {
+                    targetIndex = idx + 1
+                    resume = false
+                } else {
+                    targetIndex = idx
+                }
+            }
+            play(book: book, episodes: cached, index: targetIndex, resume: resume)
+            // 后台增量补齐完整目录，供播放列表切换
+            plugins.updateEpisodes(sourceId: book.sourceId, bookUrl: book.bookUrl, known: cached) { [weak self] result in
+                guard let self = self, self.book?.id == book.id, case .success(let d) = result, !d.episodes.isEmpty else { return }
+                let curUrl = self.currentEpisode?.url
+                self.episodes = d.episodes
+                if let curUrl = curUrl, let newIdx = d.episodes.firstIndex(where: { $0.url == curUrl }) {
+                    self.index = newIdx
+                }
+                self.library.cacheEpisodes(bookId: book.id, episodes: d.episodes)
+            }
+        } else {
+            toastDownloadOrStatus("正在加载目录并准备播放…")
+            isLoading = true
+            loadingStage = "正在读取目录…"
+            plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: false) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.isLoading = false
+                    self.loadingStage = ""
+                    self.errorMessage = "目录加载失败：" + error.localizedDescription
+                    self.toastDownloadOrStatus("目录加载失败，请稍后重试")
+                case .success(let detail):
+                    guard !detail.episodes.isEmpty else {
+                        self.isLoading = false
+                        self.loadingStage = ""
+                        self.toastDownloadOrStatus("该源暂未返回章节")
+                        return
+                    }
+                    var bookInfo = book
+                    if let artist = detail.artist, !artist.isEmpty { bookInfo.artist = artist }
+                    if let cover = detail.coverUrl, !cover.isEmpty { bookInfo.coverUrl = cover }
+                    self.library.cacheEpisodes(bookId: book.id, episodes: detail.episodes)
+                    var idx = 0
+                    var resume = true
+                    if let p = self.library.lastProgress(bookId: book.id),
+                       let found = detail.episodes.firstIndex(where: { $0.url == p.episodeUrl }) {
+                        idx = found
+                        resume = p.position < (p.duration > 0 ? p.duration - 1 : 0)
+                    }
+                    self.play(book: bookInfo, episodes: detail.episodes, index: idx, resume: resume)
+                    self.plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: true) { [weak self] fullRes in
+                        guard let self = self, self.book?.id == book.id, case .success(let full) = fullRes, !full.episodes.isEmpty else { return }
+                        let curUrl = self.currentEpisode?.url
+                        self.episodes = full.episodes
+                        if let curUrl = curUrl, let newIdx = full.episodes.firstIndex(where: { $0.url == curUrl }) {
+                            self.index = newIdx
+                        }
+                        self.library.cacheEpisodes(bookId: book.id, episodes: full.episodes)
+                    }
+                }
+            }
+        }
+        NotificationCenter.default.post(name: NSNotification.Name("flOpenPlayer"), object: nil)
+    }
+
+    private func toastDownloadOrStatus(_ message: String) {
+        DownloadManager.shared.toastMessage = message
+    }
+
+    /// 跨书跳转任意书签并定位到书签时间。
+    func jumpToBookmark(book: Book, mark: Bookmark) {
+        let cached = library.episodes(for: book.id)
+        if let idx = cached.firstIndex(where: { $0.url == mark.episodeUrl }) {
+            play(book: book, episodes: cached, index: idx, resume: true, startAt: mark.position)
+            NotificationCenter.default.post(name: NSNotification.Name("flOpenPlayer"), object: nil)
+            return
+        }
+        let fallback = Episode(title: mark.episodeTitle.isEmpty ? "书签" : mark.episodeTitle, url: mark.episodeUrl)
+        play(book: book, episodes: [fallback], index: 0, resume: true, startAt: mark.position)
+        NotificationCenter.default.post(name: NSNotification.Name("flOpenPlayer"), object: nil)
+        plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: true) { [weak self] result in
+            guard let self = self, self.book?.id == book.id, case .success(let d) = result,
+                  !d.episodes.isEmpty, self.currentEpisode?.url == mark.episodeUrl else { return }
+            self.episodes = d.episodes
+            self.index = d.episodes.firstIndex(where: { $0.url == mark.episodeUrl }) ?? 0
+            self.library.cacheEpisodes(bookId: book.id, episodes: d.episodes)
+        }
+    }
+
+    private func startLoadingEpisode(resume: Bool) {
+        guard let book = book, index >= 0, index < episodes.count else { return }
+        let episode = episodes[index]
+        loadGeneration += 1
+        let gen = loadGeneration
+        autoRecoverStep = 0
+        lastResolvedAudio = nil
+        bufferWatchdog?.cancel()
+        bufferWatchdog = nil
+        currentLoader?.invalidate()
+        currentLoader = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        player.pause()
+        isResolving = true
+        isLoading = true
+        isPlaying = false
+        loadingStage = "正在解析播放地址…"
+        errorMessage = nil
+        currentTime = 0
+        duration = library.progress(bookId: book.id, episodeUrl: episode.url)?.duration ?? 0
+
+        // 优先本地已下载音频：零解析延迟，离线也能播
+        if let localURL = DownloadManager.shared.localURL(bookId: book.id, episodeUrl: episode.url) {
+            isResolving = false
+            loadingStage = "正在打开本地音频…"
+            let asset = AVURLAsset(url: localURL, options: nil)
+            let item = AVPlayerItem(asset: asset)
+            item.audioTimePitchAlgorithm = .timeDomain
+            beginWithItem(item, episode: episode, headers: [:], resume: resume, generation: gen, useCustomLoader: false)
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35) { [weak self] in
+            guard let self = self, self.loadGeneration == gen, self.isResolving else { return }
+            self.loadGeneration += 1
+            self.isResolving = false
+            self.isLoading = false
+            self.isPlaying = false
+            self.loadingStage = ""
+            self.errorMessage = "解析播放地址超时，请点重试或换一集试试"
+        }
+
+        plugins.resolveAudio(sourceId: book.sourceId, episodeUrl: episode.url) { [weak self] result in
+            guard let self = self, self.loadGeneration == gen else { return }
+            self.isResolving = false
+            switch result {
+            case .failure(let error):
+                // 解析失败先自动尝试 WebView 嗅探兜底一次
+                self.autoRecoverStep = 1
+                self.attemptSniffFallback(resume: resume, generation: gen, reason: error.localizedDescription)
+            case .success(let audio):
+                self.lastResolvedAudio = audio
+                self.loadingStage = "正在加载音频…"
+                self.beginPlayback(audio: audio, episode: episode, resume: resume, generation: gen, useCustomLoader: true)
+            }
+        }
+    }
+
+    private func beginPlayback(audio: AudioResolve, episode: Episode, resume: Bool, generation: Int, useCustomLoader: Bool) {
+        guard generation == loadGeneration else { return }
+        guard let url = URL(string: audio.url) else {
+            attemptSniffFallback(resume: resume, generation: generation, reason: "音频地址无效")
+            return
+        }
+        configureAudioSession()
+        currentLoader?.invalidate()
+        currentLoader = nil
+        lastUseCustomLoader = useCustomLoader
+
+        var headers = audio.headers
+        func hasHeader(_ name: String) -> Bool {
+            headers.keys.contains { $0.lowercased() == name.lowercased() }
+        }
+        if !hasHeader("User-Agent") { headers["User-Agent"] = PluginRuntime.mobileUA() }
+        if !hasHeader("Referer") {
+            // 防盗链校验通常要求 Referer 为章节页或站点页面，优先使用章节页地址
+            headers["Referer"] = episode.url.hasPrefix("http") ? episode.url : (plugins.source(id: book?.sourceId ?? "")?.url ?? "")
+        }
+
+        isLoading = true
+        let item: AVPlayerItem?
+        let lowerPath = url.path.lowercased()
+        // HLS (m3u8) 交给系统 AVPlayer 原生处理播放列表与分片；本地 file:// 直接播放；其余非 HLS 音频走自定义资源加载器保证请求头与 Cookie 完整。
+        if url.isFileURL || lowerPath.hasSuffix(".m3u8") {
+            lastUseCustomLoader = false
+            let asset = AVURLAsset(url: url, options: url.isFileURL ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let built = AVPlayerItem(asset: asset)
+            built.audioTimePitchAlgorithm = .timeDomain
+            item = built
+        } else if useCustomLoader {
+            let loader = AudioResourceLoader(headers: headers)
+            currentLoader = loader
+            item = loader.attach(to: url)
+        } else {
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let built = AVPlayerItem(asset: asset)
+            built.audioTimePitchAlgorithm = .timeDomain
+            item = built
+        }
+
+        guard let finalItem = item else {
+            attemptSniffFallback(resume: resume, generation: generation, reason: "无法创建播放器项")
+            return
+        }
+        beginWithItem(finalItem, episode: episode, headers: headers, resume: resume, generation: generation, useCustomLoader: lastUseCustomLoader)
+    }
+
+    private func beginWithItem(_ item: AVPlayerItem, episode: Episode, headers: [String: String], resume: Bool, generation: Int, useCustomLoader: Bool) {
+        guard generation == loadGeneration else { return }
+        let s = currentBookSettings
+
+        if let oldEnd = endObserver {
+            NotificationCenter.default.removeObserver(oldEnd)
+            endObserver = nil
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            self?.handleEpisodeEnd()
+        }
+
+        var startTime = 0.0
+        if let saved = library.progress(bookId: book?.id ?? "", episodeUrl: episode.url), saved.position > 1 {
+            if saved.duration > 0 && saved.position >= saved.duration - 1 {
+                startTime = 0
+            } else {
+                startTime = saved.position
+            }
+        }
+        if !resume { startTime = 0 }
+        if let override = startOverride {
+            startTime = max(0, override)
+            startOverride = nil
+        } else if s.skipIntroEnabled && s.introSeconds > 0 && startTime < s.introSeconds {
+            startTime = s.introSeconds
+        }
+        pendingSeek = startTime > 0.5 ? startTime : nil
+        currentTime = startTime
+        duration = library.progress(bookId: book?.id ?? "", episodeUrl: episode.url)?.duration ?? 0
+        rate = s.speed
+        volume = s.volume
+        player.volume = Float(min(1, max(0, s.volume)))
+        player.replaceCurrentItem(with: item)
+        player.rate = 0
+
         itemStatusObservation = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self = self, self.player.currentItem === item, self.loadGeneration == generation else { return }
