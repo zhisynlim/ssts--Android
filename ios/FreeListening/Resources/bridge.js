@@ -824,7 +824,9 @@ function __sourceDescriptors() {
       hasCategory: typeof s.categoryMenus === 'function',
       hasAudio: typeof s.audio === 'function',
       hasLogin: typeof s.loginUrl === 'string' && s.loginUrl.length > 0,
-      configJson: JSON.stringify(config)
+      configJson: JSON.stringify(config),
+      loginUrl: s.loginUrl ? __fl_toString(s.loginUrl) : '',
+      loginDesktop: s.loginDesktop === true
     });
   }
   return JSON.stringify(out);
@@ -869,7 +871,17 @@ function __callSource(id, method, argsJson) {
       }
     } else if (method === 'bookDetail') {
       if (typeof src.bookDetail !== 'function') throw new Error('源不支持读取书籍详情');
-      result = src.bookDetail(args[0], true, true);
+      var loadEp = args.length > 1 ? !!args[1] : true;
+      var loadFull = args.length > 2 ? !!args[2] : true;
+      result = src.bookDetail(args[0], loadEp, loadFull);
+    } else if (method === 'sniffAudio') {
+      var sniffUrl = String(args[0] || '');
+      var sr = host.sniff(sniffUrl, { desktop: true, timeout: 15000, waitMs: 4500 });
+      if (typeof sr === 'string') sr = { url: sr, headers: {} };
+      if (!sr || typeof sr !== 'object') sr = { url: sniffUrl, headers: {} };
+      if (!sr.headers) sr.headers = {};
+      if (!sr.url) sr.url = sniffUrl;
+      result = sr;
     } else if (method === 'categoryMenus') {
       result = typeof src.categoryMenus === 'function' ? src.categoryMenus() : [];
     } else if (method === 'updateEpisodes') {
@@ -886,6 +898,22 @@ function __callSource(id, method, argsJson) {
     var msg = (err && err.message) ? String(err.message) : String(err);
     var status = (err && err.status) ? Number(err.status) : 0;
     return JSON.stringify({ ok: false, error: msg, status: status });
+  }
+}
+
+function __coverHeaders(sourceId, coverUrl) {
+  var src = __fl_sourcesById[sourceId];
+  if (!src || typeof src.coverHeaders !== 'function') return JSON.stringify({});
+  try {
+    var h = src.coverHeaders(String(coverUrl || ''));
+    if (!h || typeof h !== 'object') return JSON.stringify({});
+    var out = {};
+    for (var k in h) {
+      if (Object.prototype.hasOwnProperty.call(h, k)) out[k] = String(h[k]);
+    }
+    return JSON.stringify(out);
+  } catch (e) {
+    return JSON.stringify({});
   }
 }
 

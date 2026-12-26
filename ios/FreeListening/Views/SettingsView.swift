@@ -45,7 +45,7 @@ struct SettingsView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("我的")
+            Text("设置")
                 .font(.system(size: 34, weight: .heavy))
             Text("外观、播放与网络设置")
                 .font(.system(size: 14))

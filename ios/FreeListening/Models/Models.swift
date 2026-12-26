@@ -71,7 +71,13 @@ struct Episode: Codable, Hashable, Identifiable {
 struct ShelfEntry: Codable, Hashable, Identifiable {
     var book: Book
     var addedAt: Date
+    var categoryId: String? = nil
     var id: String { book.id }
+}
+
+struct ShelfCategory: Codable, Hashable, Identifiable {
+    var id: String = UUID().uuidString
+    var name: String
 }
 
 struct EpisodeProgress: Codable, Hashable {

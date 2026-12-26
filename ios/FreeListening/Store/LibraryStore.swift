@@ -26,6 +26,7 @@ final class LibraryStore: ObservableObject {
     @Published var bookSettings: [String: BookPlaybackSettings] = [:]
     @Published var books: [String: Book] = [:]
     @Published var episodeCache: [String: [Episode]] = [:]
+    @Published var shelfCategories: [ShelfCategory] = []
 
     private struct Snapshot: Codable {
         var shelf: [ShelfEntry]?
@@ -34,6 +35,7 @@ final class LibraryStore: ObservableObject {
         var bookSettings: [String: BookPlaybackSettings]?
         var books: [String: Book]?
         var episodeCache: [String: [Episode]]?
+        var shelfCategories: [ShelfCategory]?
     }
 
     private var fileURL: URL {
@@ -59,6 +61,7 @@ final class LibraryStore: ObservableObject {
         bookSettings = snap.bookSettings ?? [:]
         books = snap.books ?? [:]
         episodeCache = snap.episodeCache ?? [:]
+        shelfCategories = snap.shelfCategories ?? []
         for entry in shelf {
             books[entry.book.id] = entry.book
         }
@@ -70,7 +73,8 @@ final class LibraryStore: ObservableObject {
                             bookmarks: bookmarks,
                             bookSettings: bookSettings,
                             books: books,
-                            episodeCache: episodeCache)
+                            episodeCache: episodeCache,
+                            shelfCategories: shelfCategories)
         guard let data = try? JSONEncoder().encode(snap) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
@@ -145,6 +149,46 @@ final class LibraryStore: ObservableObject {
         } else {
             addToShelf(book)
         }
+    }
+
+    // MARK: - 书架分类
+
+    @discardableResult
+    func addShelfCategory(name: String) -> ShelfCategory {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = trimmed.isEmpty ? "新建分类" : trimmed
+        if let existing = shelfCategories.first(where: { $0.name == clean }) { return existing }
+        let category = ShelfCategory(name: clean)
+        shelfCategories.append(category)
+        saveNow()
+        return category
+    }
+
+    func renameShelfCategory(id: String, name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let idx = shelfCategories.firstIndex(where: { $0.id == id }) else { return }
+        shelfCategories[idx].name = clean
+        saveNow()
+    }
+
+    func deleteShelfCategory(id: String) {
+        shelfCategories.removeAll { $0.id == id }
+        for idx in shelf.indices where shelf[idx].categoryId == id {
+            shelf[idx].categoryId = nil
+        }
+        saveNow()
+    }
+
+    func setBookCategory(bookId: String, categoryId: String?) {
+        let valid = categoryId != nil && shelfCategories.contains { $0.id == categoryId } ? categoryId : nil
+        for idx in shelf.indices where shelf[idx].book.id == bookId {
+            shelf[idx].categoryId = valid
+        }
+        saveNow()
+    }
+
+    func categoryIdFor(bookId: String) -> String? {
+        shelf.first { $0.book.id == bookId }?.categoryId
     }
 
     // MARK: - 播放进度

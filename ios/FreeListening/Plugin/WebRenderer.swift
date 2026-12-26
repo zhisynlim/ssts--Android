@@ -350,6 +350,8 @@ private final class WebRenderSession: NSObject, WKNavigationDelegate {
         fallbackTimer?.cancel()
         pollTimer?.invalidate()
         pollTimer = nil
+        // 结束会话时把页面脚本生成的 Cookie（防盗链令牌、验证 Cookie 等）同步进共享 CookieStorage 供音频请求使用
+        syncCookies()
         let callback = onFinish
         onFinish = nil
         callback?(result)

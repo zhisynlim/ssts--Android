@@ -37,6 +37,8 @@ struct SourceDescriptor: Codable, Identifiable, Hashable {
     var hasAudio: Bool
     var hasLogin: Bool
     var configJson: String
+    var loginUrl: String = ""
+    var loginDesktop: Bool = false
 }
 
 struct PluginLogEntry: Identifiable, Hashable {

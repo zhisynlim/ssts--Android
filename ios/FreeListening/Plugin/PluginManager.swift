@@ -35,6 +35,10 @@ final class PluginManager: ObservableObject {
     @Published var logs: [PluginLogEntry] = []
     @Published var ready = false
     @Published var installing = false
+    @Published var sourceGroupOverrides: [String: String] = [:]
+    @Published var customSourceGroups: [String] = []
+    private var coverHeaderCache: [String: [String: String]] = [:]
+    private let coverHeaderLock = NSLock()
 
     /// 推荐插件直链（来自上游仓库 README）。
     static let recommendedPlugins: [(title: String, url: String)] = [
@@ -47,6 +51,8 @@ final class PluginManager: ObservableObject {
         static let knownSources = "fl.knownSources"
         static let enabledSources = "fl.enabledSources"
         static let sourceOrder = "fl.sourceOrder"
+        static let sourceGroupOverrides = "fl.sourceGroupOverrides"
+        static let customSourceGroups = "fl.customSourceGroups"
     }
 
     private let defaults = UserDefaults.standard
@@ -98,6 +104,8 @@ final class PluginManager: ObservableObject {
         }
         let enabled = defaults.stringArray(forKey: Keys.enabledSources) ?? []
         enabledSourceIds = Set(enabled)
+        sourceGroupOverrides = defaults.dictionary(forKey: Keys.sourceGroupOverrides) as? [String: String] ?? [:]
+        customSourceGroups = defaults.stringArray(forKey: Keys.customSourceGroups) ?? []
     }
 
     private func savePlugins() {
@@ -227,7 +235,9 @@ final class PluginManager: ObservableObject {
                 hasCategory: (d["hasCategory"] as? Bool) ?? false,
                 hasAudio: (d["hasAudio"] as? Bool) ?? false,
                 hasLogin: (d["hasLogin"] as? Bool) ?? false,
-                configJson: d["configJson"] as? String ?? "[]"
+                configJson: d["configJson"] as? String ?? "[]",
+                loginUrl: d["loginUrl"] as? String ?? "",
+                loginDesktop: (d["loginDesktop"] as? Bool) ?? false
             )
             sources.append(descriptor)
         }
@@ -599,42 +609,82 @@ final class PluginManager: ObservableObject {
         }
     }
 
-    func bookDetail(sourceId: String, bookUrl: String, completion: @escaping (Result<BookDetailResult, Error>) -> Void) {
-        runtimeCall(sourceId: sourceId, method: "bookDetail", args: [bookUrl], laneGroup: .detail) { result in
+    func bookDetail(sourceId: String, bookUrl: String, fullPages: Bool = true, completion: @escaping (Result<BookDetailResult, Error>) -> Void) {
+        runtimeCall(sourceId: sourceId, method: "bookDetail", args: [bookUrl, true, fullPages], laneGroup: .detail) { result in
+            self.completeDetail(result: result, sourceId: sourceId, completion: completion)
+        }
+    }
+
+    private func completeDetail(result: Result<Any, PluginError>, sourceId: String, completion: @escaping (Result<BookDetailResult, Error>) -> Void) {
+        switch result {
+        case .failure(let error):
+            completion(.failure(error))
+        case .success(let value):
+            guard let dict = value as? [String: Any] else {
+                completion(.failure(PluginError.call("没有读取到书籍详情")))
+                return
+            }
+            var episodes: [Episode] = []
+            if let arr = dict["episodes"] as? [[String: Any]] {
+                for (i, e) in arr.enumerated() {
+                    var url = e.string("url").trimmed
+                    if !url.isEmpty { url = self.absolute(url, base: bookBaseURL(sourceId: sourceId)) }
+                    var title = e.string("title").trimmed
+                    if title.isEmpty { title = "第 \(i + 1) 集" }
+                    if url.isEmpty { continue }
+                    let ep = Episode(title: title,
+                                     url: url,
+                                     isFree: e.bool("isFree", default: true),
+                                     live: e.bool("live", default: false),
+                                     broadcastDate: e.string("broadcastDate").nilIfEmpty,
+                                     startTime: e.double("startTime"))
+                    episodes.append(ep)
+                }
+            }
+            let detail = BookDetailResult(title: dict.string("title").nilIfEmpty,
+                                          intro: dict.string("intro").nilIfEmpty,
+                                          author: dict.string("author").nilIfEmpty,
+                                          artist: dict.string("artist").nilIfEmpty,
+                                          coverUrl: dict.string("coverUrl").nilIfEmpty.map { self.absolute($0, base: self.source(id: sourceId)?.url ?? "") },
+                                          status: dict.string("status").nilIfEmpty,
+                                          episodes: episodes)
+            completion(.success(detail))
+        }
+    }
+
+    private func bookBaseURL(sourceId: String) -> String {
+        return source(id: sourceId)?.url ?? ""
+    }
+
+    /// 增量合并目录：传已知章节给插件的 updateEpisodes，避免每次从头重抓全部页面。
+    func updateEpisodes(sourceId: String, bookUrl: String, known: [Episode], completion: @escaping (Result<BookDetailResult, Error>) -> Void) {
+        let compact: [[String: Any]] = known.map { ["url": $0.url, "title": $0.title] }
+        runtimeCall(sourceId: sourceId, method: "updateEpisodes", args: [bookUrl, compact], laneGroup: .detail) { result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
             case .success(let value):
-                guard let dict = value as? [String: Any] else {
-                    completion(.failure(PluginError.call("没有读取到书籍详情")))
+                if value is NSNull || !(value is [String: Any]) {
+                    self.bookDetail(sourceId: sourceId, bookUrl: bookUrl, fullPages: true, completion: completion)
                     return
                 }
-                var episodes: [Episode] = []
-                if let arr = dict["episodes"] as? [[String: Any]] {
-                    for (i, e) in arr.enumerated() {
-                        let url = e.string("url").trimmed
-                        var title = e.string("title").trimmed
-                        if title.isEmpty { title = "第 \(i + 1) 集" }
-                        if url.isEmpty { continue }
-                        let ep = Episode(title: title,
-                                         url: url,
-                                         isFree: e.bool("isFree", default: true),
-                                         live: e.bool("live", default: false),
-                                         broadcastDate: e.string("broadcastDate").nilIfEmpty,
-                                         startTime: e.double("startTime"))
-                        episodes.append(ep)
-                    }
-                }
-                let detail = BookDetailResult(title: dict.string("title").nilIfEmpty,
-                                              intro: dict.string("intro").nilIfEmpty,
-                                              author: dict.string("author").nilIfEmpty,
-                                              artist: dict.string("artist").nilIfEmpty,
-                                              coverUrl: dict.string("coverUrl").nilIfEmpty.map { self.absolute($0, base: self.source(id: sourceId)?.url ?? "") },
-                                              status: dict.string("status").nilIfEmpty,
-                                              episodes: episodes)
-                completion(.success(detail))
+                self.completeDetail(result: .success(value), sourceId: sourceId, completion: completion)
             }
         }
+    }
+
+    private func normalizeAudioURL(_ raw: String, episodeUrl: String, sourceId: String) -> String {
+        var u = raw.trimmed
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&#38;", with: "&")
+        if u.isEmpty { return episodeUrl }
+        if u.hasPrefix("//") { u = "https:" + u }
+        if u.lowercased().hasPrefix("http://") || u.lowercased().hasPrefix("https://") { return u }
+        let base = episodeUrl.hasPrefix("http") ? episodeUrl : (source(id: sourceId)?.url ?? "")
+        if let b = URL(string: base), let resolved = URL(string: u, relativeTo: b)?.absoluteString {
+            return resolved
+        }
+        return absolute(u, base: source(id: sourceId)?.url ?? "")
     }
 
     func resolveAudio(sourceId: String, episodeUrl: String, completion: @escaping (Result<AudioResolve, Error>) -> Void) {
@@ -644,15 +694,15 @@ final class PluginManager: ObservableObject {
                 completion(.failure(error))
             case .success(let value):
                 if let s = value as? String, !s.isEmpty {
-                    completion(.success(AudioResolve(url: s, headers: [:])))
+                    completion(.success(AudioResolve(url: self.normalizeAudioURL(s, episodeUrl: episodeUrl, sourceId: sourceId), headers: [:])))
                     return
                 }
                 guard let dict = value as? [String: Any] else {
                     completion(.success(AudioResolve(url: episodeUrl, headers: [:])))
                     return
                 }
-                var url = dict.string("url").trimmed
-                if url.isEmpty { url = episodeUrl }
+                let rawUrl = dict.string("url").trimmed.isEmpty ? episodeUrl : dict.string("url")
+                let url = self.normalizeAudioURL(rawUrl, episodeUrl: episodeUrl, sourceId: sourceId)
                 var headers: [String: String] = [:]
                 if let h = dict["headers"] as? [String: Any] {
                     for (k, v) in h { headers[k] = "\(v)" }
@@ -662,11 +712,139 @@ final class PluginManager: ObservableObject {
         }
     }
 
-    func notifyPlaybackState(_ state: String) {
-        let lane = audioLanes[0]
+    /// 常规 audio() 解析失败或防盗链 403 时的兜底：直接在隐藏 WKWebView 中打开章节页嗅探真实媒体地址（浏览器自带 Cookie/UA）。
+    func fallbackAudio(sourceId: String, episodeUrl: String, completion: @escaping (Result<AudioResolve, Error>) -> Void) {
+        runtimeCall(sourceId: sourceId, method: "sniffAudio", args: [episodeUrl, true], laneGroup: .audio) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let value):
+                if let s = value as? String, !s.isEmpty {
+                    completion(.success(AudioResolve(url: self.normalizeAudioURL(s, episodeUrl: episodeUrl, sourceId: sourceId), headers: [:])))
+                    return
+                }
+                guard let dict = value as? [String: Any] else {
+                    completion(.failure(PluginError.call("未嗅探到可用音频")))
+                    return
+                }
+                let url = self.normalizeAudioURL(dict.string("url"), episodeUrl: episodeUrl, sourceId: sourceId)
+                var headers: [String: String] = [:]
+                if let h = dict["headers"] as? [String: Any] { for (k, v) in h { headers[k] = "\(v)" } }
+                if url.isEmpty { completion(.failure(PluginError.call("未嗅探到可用音频"))) }
+                else { completion(.success(AudioResolve(url: url, headers: headers))) }
+            }
+        }
+    }
+
+    // MARK: - 源分组与封面请求头 / 登录状态
+
+    func addSourceGroup(name: String) -> String {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        if !customSourceGroups.contains(clean) {
+            customSourceGroups.append(clean)
+            defaults.set(customSourceGroups, forKey: Keys.customSourceGroups)
+        }
+        return clean
+    }
+
+    func setSourceGroup(sourceId: String, group: String) {
+        let clean = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty {
+            sourceGroupOverrides.removeValue(forKey: sourceId)
+        } else {
+            sourceGroupOverrides[sourceId] = clean
+            addSourceGroup(name: clean)
+        }
+        defaults.set(sourceGroupOverrides, forKey: Keys.sourceGroupOverrides)
+    }
+
+    func removeSourceGroup(name: String) {
+        customSourceGroups.removeAll { $0 == name }
+        for (k, v) in sourceGroupOverrides where v == name {
+            sourceGroupOverrides.removeValue(forKey: k)
+        }
+        defaults.set(customSourceGroups, forKey: Keys.customSourceGroups)
+        defaults.set(sourceGroupOverrides, forKey: Keys.sourceGroupOverrides)
+    }
+
+    func sourceGroupName(_ source: SourceDescriptor) -> String {
+        return sourceGroupOverrides[source.id] ?? (source.group.isEmpty ? "听书" : source.group)
+    }
+
+    /// 把 Swift 字符串安全编码为 JS 字符串字面量
+    private func jsQuoted(_ s: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [s]),
+              let arrayText = String(data: data, encoding: .utf8) else { return "\"\"" }
+        return String(arrayText.dropFirst().dropLast())
+    }
+
+    /// coverHeaders 在插件里只是 URL 判断，开销极小；按源+封面域名缓存后异步取一次。
+    func coverHeaders(sourceId: String, coverUrl: String, completion: @escaping ([String: String]) -> Void) {
+        let host = URL(string: coverUrl)?.host ?? coverUrl
+        let cacheKey = sourceId + "|" + host
+        coverHeaderLock.lock()
+        if let cached = coverHeaderCache[cacheKey] {
+            coverHeaderLock.unlock()
+            completion(cached)
+            return
+        }
+        coverHeaderLock.unlock()
+        guard let source = sources.first(where: { $0.id == sourceId }),
+              let plugin = plugins.first(where: { $0.id == source.pluginId && $0.enabled }) else {
+            completion([:])
+            return
+        }
+        let lane = detailLanes[0]
         lane.queue.async {
-            for runtime in lane.runtimes.values {
-                _ = runtime.evaluateString("__notifyPlaybackState('\(state)')")
+            var headers: [String: String] = [:]
+            do {
+                if lane.runtimes[plugin.id] == nil {
+                    let state = self.makeHostState(plugin: plugin)
+                    let dir = self.pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true)
+                    lane.runtimes[plugin.id] = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: dir, scripts: plugin.scripts, state: state)
+                }
+                if let runtime = lane.runtimes[plugin.id],
+                   let json = runtime.evaluateString("__coverHeaders(\(self.jsQuoted(sourceId)), \(self.jsQuoted(coverUrl)))"),
+                   let data = json.data(using: .utf8),
+                   let dict = try JSONSerialization.jsonObject(with: data) as? [String: String] {
+                    headers = dict
+                }
+            } catch {}
+            self.coverHeaderLock.lock()
+            self.coverHeaderCache[cacheKey] = headers
+            self.coverHeaderLock.unlock()
+            DispatchQueue.main.async { completion(headers) }
+        }
+    }
+
+    func checkLogin(sourceId: String, completion: @escaping (Result<String, Error>) -> Void) {
+        guard let source = sources.first(where: { $0.id == sourceId }),
+              let plugin = plugins.first(where: { $0.id == source.pluginId && $0.enabled }) else {
+            completion(.failure(PluginError.call("插件未加载")))
+            return
+        }
+        let lane = detailLanes[1]
+        lane.queue.async {
+            do {
+                if lane.runtimes[plugin.id] == nil {
+                    let state = self.makeHostState(plugin: plugin)
+                    let dir = self.pluginsDirectory.appendingPathComponent(plugin.dirName, isDirectory: true)
+                    lane.runtimes[plugin.id] = try PluginRuntime(pluginId: plugin.id, pluginName: plugin.name, directory: dir, scripts: plugin.scripts, state: state)
+                }
+                guard let runtime = lane.runtimes[plugin.id],
+                      let json = runtime.evaluateString("__checkLogin(" + self.jsQuoted(sourceId) + ")"),
+                      let outData = json.data(using: .utf8),
+                      let out = try JSONSerialization.jsonObject(with: outData) as? [String: Any] else {
+                    DispatchQueue.main.async { completion(.failure(PluginError.call("查询登录状态失败"))) }
+                    return
+                }
+                DispatchQueue.main.async {
+                    if out.bool("ok") { completion(.success(out.string("result").isEmpty ? "已登录" : out.string("result"))) }
+                    else { completion(.failure(PluginError.call(out.string("error").isEmpty ? "未登录" : out.string("error")))) }
+                }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
             }
         }
     }

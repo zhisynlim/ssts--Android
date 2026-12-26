@@ -1,130 +1,168 @@
 import SwiftUI
+import AVFoundation
 
 struct PlayerView: View {
     @EnvironmentObject private var player: PlayerController
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var plugins: PluginManager
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var downloads = DownloadManager.shared
 
-    @State private var dragTime: Double?
-    @State private var showChapters = false
-    @State private var showSleep = false
-    @State private var showSkipOptions = false
-    @State private var showBookmarks = false
+    @State private var showSleepSheet = false
+    @State private var showSkipSheet = false
+    @State private var showBookmarksSheet = false
+    @State private var showBookDetailSheet = false
+    @State private var showQueue = false
+    @State private var showMoreMenu = false
+    @State private var expandSpeed = false
+    @State private var expandSleep = false
+    @State private var draggingProgress = false
+    @State private var dragTime: Double = 0
+    @State private var draggingVolume = false
+    @State private var dragVolume: Double = 1
     @State private var toastMessage: String?
 
-    private let speedOptions: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
-
     var body: some View {
-        GeometryReader { proxy in
-            let w = proxy.size.width
-            let h = proxy.size.height
-            let horizontalPad: CGFloat = 24
-            let contentWidth = w - horizontalPad * 2
-            let isCompact = h < 660
-            let coverSide = min(contentWidth - 24, max(180, h * (isCompact ? 0.31 : 0.35)))
-            let toolSpacing: CGFloat = 8
-            let toolWidth = max(48, floor((contentWidth - 4 * toolSpacing) / 5))
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let contentW = w - 52
+            let coverSide = min(w - 72, min(280, max(170, h * 0.33)))
 
-            ZStack(alignment: .bottom) {
+            ZStack {
                 background(width: w, height: h)
-
-                if h < 620 {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        column(width: w, contentWidth: contentWidth, isCompact: true, coverSide: coverSide, toolWidth: toolWidth, toolSpacing: toolSpacing)
-                            .frame(width: w)
-                            .padding(.bottom, 16)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if showMoreMenu { withAnimation(.easeInOut(duration: 0.2)) { showMoreMenu = false } }
                     }
-                    .frame(width: w, height: h)
-                } else {
-                    column(width: w, contentWidth: contentWidth, isCompact: h < 660, coverSide: coverSide, toolWidth: toolWidth, toolSpacing: toolSpacing)
-                        .frame(width: w, height: h)
+                    .gesture(
+                        DragGesture(minimumDistance: 30).onEnded { value in
+                            if !showQueue && value.translation.height > 110 && abs(value.translation.width) < 60 {
+                                dismiss()
+                            }
+                        }
+                    )
+
+                // 主页主体（图 8）
+                VStack(spacing: 0) {
+                    handleBar
+                        .padding(.top, 10)
+
+                    Spacer(minLength: 8)
+
+                    CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 18, sourceId: player.book?.sourceId)
+                        .frame(width: coverSide, height: coverSide)
+                        .shadow(color: .black.opacity(0.28), radius: 24, x: 0, y: 12)
+                        .scaleEffect(player.isPlaying ? 1.0 : 0.965)
+                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: player.isPlaying)
+
+                    Spacer(minLength: 14)
+
+                    infoRow(width: contentW)
+                        .padding(.bottom, 26)
+
+                    progressSection(width: contentW)
+                        .padding(.bottom, 26)
+
+                    transportRow(width: w - 36)
+                        .padding(.bottom, 24)
+
+                    volumeRow(width: contentW)
+
+                    Spacer(minLength: 14)
+
+                    bottomRow(width: w - 52)
+
+                    if let err = player.errorMessage {
+                        errorBanner(err, width: min(w - 40, 360))
+                            .padding(.top, 8)
+                            .transition(.opacity)
+                    }
+                }
+                .frame(width: w, height: h, alignment: .top)
+                .padding(.bottom, 10)
+
+                // 图 7：磨砂弹出窗口卡片
+                if showMoreMenu, let book = player.book {
+                    Color.black.opacity(0.16)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.2)) { showMoreMenu = false }
+                        }
+
+                    HStack {
+                        Spacer(minLength: 0)
+                        moreMenuCard(width: min(300, w - 96), maxH: h * 0.66, book: book)
+                    }
+                    .padding(.trailing, 10)
+                    .padding(.top, 110)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .topTrailing)))
+                    .zIndex(5)
                 }
 
-                if let error = player.errorMessage {
-                    errorBanner(error, width: w - 40)
-                        .frame(width: w, alignment: .center)
-                        .padding(.bottom, 110)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                // 图 6：待播清单面板（覆盖在封面模糊背景上）
+                if showQueue {
+                    queueOverlay(width: w, height: h)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .zIndex(4)
                 }
             }
             .frame(width: w, height: h)
             .clipped()
         }
-        .animation(.easeInOut(duration: 0.25), value: player.errorMessage)
-        .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
+        .ignoresSafeArea(.container, edges: .bottom)
         .toast($toastMessage)
-        .sheet(isPresented: $showChapters) {
-            ChaptersSheet()
-                .environmentObject(player)
-                .environmentObject(library)
-                .environmentObject(settings)
+        .onChange(of: downloads.toastMessage) { msg in
+            if let msg = msg {
+                toastMessage = msg
+                downloads.toastMessage = nil
+            }
         }
-        .sheet(isPresented: $showSleep) {
+        .sheet(isPresented: $showSleepSheet) {
             SleepTimerSheet()
                 .environmentObject(player)
                 .environmentObject(settings)
         }
-        .sheet(isPresented: $showSkipOptions) {
+        .sheet(isPresented: $showSkipSheet) {
             SkipOptionsSheet()
                 .environmentObject(player)
                 .environmentObject(library)
                 .environmentObject(settings)
         }
-        .sheet(isPresented: $showBookmarks) {
+        .sheet(isPresented: $showBookmarksSheet) {
             BookmarksSheet()
                 .environmentObject(player)
                 .environmentObject(library)
                 .environmentObject(settings)
         }
-    }
-
-    @ViewBuilder
-    private func column(width: CGFloat, contentWidth: CGFloat, isCompact: Bool, coverSide: CGFloat, toolWidth: CGFloat, toolSpacing: CGFloat) -> some View {
-        VStack(spacing: 0) {
-                    topBar(contentWidth: contentWidth)
-                        .padding(.top, 4)
-
-                    Spacer(minLength: 8)
-
-                    coverArea(side: coverSide)
-                        .frame(width: contentWidth, height: coverSide + 12)
-
-                    infoArea(width: contentWidth)
-                        .padding(.top, isCompact ? 12 : 20)
-
-                    statusLine(width: contentWidth)
-                        .padding(.top, 6)
-
-                    sliderArea(width: contentWidth)
-                        .padding(.top, isCompact ? 4 : 10)
-
-                    controlsRow(width: contentWidth)
-                        .padding(.top, isCompact ? 8 : 14)
-
-                    bottomRow(contentWidth: contentWidth, itemWidth: toolWidth, spacing: toolSpacing)
-                        .padding(.top, isCompact ? 12 : 18)
-
-                    Spacer(minLength: 8)
+        .sheet(isPresented: $showBookDetailSheet) {
+            if let book = player.book {
+                NavigationStack {
+                    BookDetailView(book: book)
                 }
-
+                .environmentObject(player)
+                .environmentObject(library)
+                .environmentObject(plugins)
+                .environmentObject(settings)
+            }
+        }
     }
 
-    // MARK: - 背景
+    // MARK: - 背景：封面色彩晕染模糊（图 8）
 
     private func background(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.14, green: 0.14, blue: 0.18), Color(red: 0.04, green: 0.04, blue: 0.07)],
-                           startPoint: .top, endPoint: .bottom)
-            if let urlString = player.book?.coverUrl, !urlString.isEmpty, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill().blur(radius: 70).opacity(0.55)
-                    }
-                }
-            }
-            LinearGradient(colors: [Color.black.opacity(0.18), Color.black.opacity(0.30), Color.black.opacity(0.65)],
+            LinearGradient(colors: [Color(red: 0.28, green: 0.26, blue: 0.16), Color(red: 0.22, green: 0.30, blue: 0.20)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 0, sourceId: player.book?.sourceId)
+                .frame(width: width, height: height)
+                .scaleEffect(1.6)
+                .blur(radius: 65)
+                .saturation(1.5)
+            LinearGradient(colors: [Color.black.opacity(0.12), Color.black.opacity(0.28), Color.black.opacity(0.48)],
                            startPoint: .top, endPoint: .bottom)
         }
         .frame(width: width, height: height)
@@ -132,444 +170,811 @@ struct PlayerView: View {
         .ignoresSafeArea()
     }
 
-    // MARK: - 顶栏
+    private var handleBar: some View {
+        Button {
+            dismiss()
+        } label: {
+            Capsule()
+                .fill(Color.white.opacity(0.5))
+                .frame(width: 56, height: 5)
+                .padding(.vertical, 10)
+                .padding(.horizontal, 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
-    private func topBar(contentWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            GlassCircleButton(systemImage: "chevron.down", size: 40, iconSize: 15, tint: .white) {
-                dismiss()
-            }
-            .frame(width: 40, height: 40)
+    // MARK: - 标题 / 副标题 + 星标 & 更多圆钮（图 8）
 
-            VStack(spacing: 3) {
-                Text(player.book?.sourceName ?? "正在播放")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.62))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(player.book?.title ?? "")
-                    .font(.system(size: 14, weight: .bold))
+    private func infoRow(width: CGFloat) -> some View {
+        let onShelf = player.book.map { library.isOnShelf($0) } ?? false
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(player.currentEpisode?.title ?? player.book?.title ?? "")
+                    .font(.system(size: 25, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 10)
-
-            GlassCircleButton(systemImage: "list.bullet", size: 40, iconSize: 15, tint: .white) {
-                showChapters = true
-            }
-            .frame(width: 40, height: 40)
-        }
-        .frame(width: contentWidth, height: 44)
-    }
-
-    // MARK: - 封面
-
-    private func coverArea(side: CGFloat) -> some View {
-        CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 24)
-            .frame(width: side, height: side)
-            .shadow(color: .black.opacity(0.42), radius: 24, x: 0, y: 14)
-            .scaleEffect(player.isPlaying ? 1.0 : 0.96)
-            .animation(.spring(response: 0.5, dampingFraction: 0.8), value: player.isPlaying)
-            .frame(width: side, height: side, alignment: .center)
-    }
-
-    // MARK: - 标题信息
-
-    private var metaLine: String {
-        var parts: [String] = []
-        if !player.episodes.isEmpty {
-            parts.append("第 \(player.index + 1) / \(player.episodes.count) 集")
-        }
-        if let artist = player.book?.artist, !artist.isEmpty {
-            parts.append("演播 \(artist)")
-        } else if let author = player.book?.author, !author.isEmpty {
-            parts.append(author)
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func infoArea(width: CGFloat) -> some View {
-        VStack(spacing: 7) {
-            Text(player.currentEpisode?.title ?? "未选择章节")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: width, alignment: .center)
-
-            Text(metaLine.isEmpty ? "随心听书" : metaLine)
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.68))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: width, alignment: .center)
-        }
-        .frame(width: width, alignment: .center)
-    }
-
-    private func statusLine(width: CGFloat) -> some View {
-        ZStack {
-            if player.isLoading && !player.loadingStage.isEmpty {
-                Text(player.loadingStage)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.8))
+                Text(subtitleText)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
-                    .transition(.opacity)
             }
-        }
-        .frame(width: width, height: 18)
-        .animation(.easeInOut(duration: 0.2), value: player.loadingStage)
-    }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-    // MARK: - 进度条
+            Button {
+                guard let book = player.book else { return }
+                library.toggleShelf(book)
+                toastMessage = library.isOnShelf(book) ? "已收藏到书架" : "已移出书架"
+            } label: {
+                Image(systemName: onShelf ? "star.fill" : "star")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Color.white.opacity(0.20), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
 
-    private var displayedTime: Double {
-        dragTime ?? player.currentTime
-    }
-
-    private func sliderArea(width: CGFloat) -> some View {
-        VStack(spacing: 2) {
-            GeometryReader { proxy in
-                let barWidth = proxy.size.width
-                let total = max(player.duration, 0.001)
-                let value = min(max(0, displayedTime), total)
-                let fraction = player.duration > 0 ? min(1, max(0, value / total)) : 0
-                let thumbSize: CGFloat = dragTime != nil ? 18 : 12
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.20))
-                        .frame(width: barWidth, height: 6)
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: max(6, barWidth * fraction), height: 6)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: thumbSize, height: thumbSize)
-                        .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 1)
-                        .offset(x: max(0, min(barWidth - thumbSize, barWidth * fraction - thumbSize / 2)))
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    showMoreMenu.toggle()
                 }
-                .frame(width: barWidth, height: 30, alignment: .leading)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            guard player.duration > 0, barWidth > 0 else { return }
-                            let f = min(1, max(0, value.location.x / barWidth))
-                            dragTime = f * player.duration
-                        }
-                        .onEnded { value in
-                            guard player.duration > 0, barWidth > 0 else {
-                                dragTime = nil
-                                return
-                            }
-                            let f = min(1, max(0, value.location.x / barWidth))
-                            dragTime = nil
-                            player.seek(to: f * player.duration)
-                        }
-                )
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Color.white.opacity(0.20), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
             }
-            .frame(width: width, height: 30)
-
-            HStack(spacing: 0) {
-                Text(TimeFormat.clock(displayedTime))
-                    .frame(width: 110, alignment: .leading)
-                Spacer(minLength: 0)
-                Text(player.duration > 0 ? "-" + TimeFormat.clock(max(0, player.duration - displayedTime)) : TimeFormat.clock(player.duration))
-                    .frame(width: 110, alignment: .trailing)
-            }
-            .font(.system(size: 12, weight: .medium, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.74))
-            .frame(width: width, height: 18)
+            .buttonStyle(.plain)
         }
         .frame(width: width)
     }
 
-    // MARK: - 播放控制
+    private var subtitleText: String {
+        guard let book = player.book else { return "" }
+        let p = book.artist.isEmpty ? book.author : book.artist
+        return p.isEmpty ? book.sourceName : p
+    }
 
-    private func controlsRow(width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Button {
-                player.cyclePlayMode()
-                toastMessage = player.currentBookSettings.playMode.title
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: player.currentBookSettings.playMode.icon)
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(height: 22)
-                    Text(player.currentBookSettings.playMode.title)
-                        .font(.system(size: 9, weight: .medium))
-                        .lineLimit(1)
+    // MARK: - 无大圆头粗进度条 + 左时间 / 中间倍速胶囊 / 右剩余时间
+
+    private func progressSection(width: CGFloat) -> some View {
+        let shownTime = draggingProgress ? dragTime : player.currentTime
+        let fraction = (player.duration > 0) ? min(1, max(0, shownTime / player.duration)) : 0
+        return VStack(spacing: 12) {
+            GeometryReader { g in
+                let barW = g.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.30))
+                    Capsule().fill(Color.white).frame(width: barW * CGFloat(fraction))
                 }
-                .foregroundStyle(.white.opacity(0.86))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(height: 6)
+                .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0).onChanged { value in
+                        draggingProgress = true
+                        let ratio = max(0, min(1, value.location.x / max(1, barW)))
+                        dragTime = player.duration * Double(ratio)
+                    }.onEnded { value in
+                        let ratio = max(0, min(1, value.location.x / max(1, barW)))
+                        player.seek(to: player.duration * Double(ratio))
+                        draggingProgress = false
+                    }
+                )
             }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
+            .frame(width: width, height: 22)
 
+            HStack {
+                Text(musicClock(shownTime))
+                    .frame(width: 80, alignment: .leading)
+                Spacer(minLength: 0)
+                Button {
+                    cycleSpeed()
+                } label: {
+                    Text(formatSpeed(player.rate))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Text(remainingText)
+                    .frame(width: 80, alignment: .trailing)
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white.opacity(0.85))
+            .frame(width: width)
+        }
+        .frame(width: width)
+    }
+
+    private func formatSpeed(_ v: Double) -> String {
+        var str = String(format: "%.2f", v)
+        while str.contains(".") && str.hasSuffix("0") { str.removeLast() }
+        if str.hasSuffix(".") { str.append("0") }
+        return str + "x"
+    }
+
+    private var remainingText: String {
+        guard player.duration > 0 else { return "--:--" }
+        let remain = max(0, player.duration - (draggingProgress ? dragTime : player.currentTime))
+        return "-" + musicClock(remain)
+    }
+
+    private func musicClock(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let t = Int(seconds)
+        let h = t / 3600
+        let m = (t % 3600) / 60
+        let s = t % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+
+    private func cycleSpeed() {
+        let speeds: [Double] = [1.0, 1.25, 1.5, 1.75, 2.0, 0.75, 0.9]
+        let idx = speeds.firstIndex(where: { abs($0 - player.rate) < 0.01 }) ?? 0
+        let next = speeds[(idx + 1) % speeds.count]
+        player.setRate(next)
+        toastMessage = "倍速 \(formatSpeed(next))"
+    }
+
+    // MARK: - 播放控制行（shuffle / backward.fill / 大白三角 / forward.fill / repeat）
+
+    private func transportRow(width: CGFloat) -> some View {
+        let mode = player.currentBookSettings.playMode
+        let isShuffle = mode == .shuffle
+        let isRepeatOne = mode == .repeatOne
+
+        return HStack(spacing: 0) {
+            // 左：随机播放开关
             Button {
-                player.skip(by: -settings.seekBackward)
+                player.setPlayMode(isShuffle ? .sequential : .shuffle)
+                toastMessage = isShuffle ? "顺序播放" : "随机播放"
             } label: {
-                skipLabel(prefix: "gobackward", seconds: settings.seekBackward)
+                Image(systemName: "shuffle")
+                    .font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(isShuffle ? Color.white : Color.white.opacity(0.85))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
 
+            // 上一集
+            Button {
+                player.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            // 中间大号白色播放/暂停（无圆底）
             Button {
                 player.toggle()
             } label: {
                 ZStack {
-                    if player.isLoading {
+                    if player.isLoading && !player.isPlaying {
                         ProgressView()
-                            .progressViewStyle(.circular)
                             .tint(.white)
-                            .scaleEffect(1.15)
+                            .scaleEffect(1.25)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 28, weight: .bold))
+                            .font(.system(size: 56))
                             .foregroundStyle(.white)
-                            .offset(x: player.isPlaying ? 0 : 2)
+                            .offset(x: player.isPlaying ? 0 : 3)
                     }
                 }
-                .frame(width: 74, height: 74)
-                .compatGlass(in: Circle(), interactive: true)
-                .contentShape(Circle())
+                .frame(maxWidth: .infinity)
+                .frame(height: 64)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
 
-            Button {
-                player.skip(by: settings.seekForward)
-            } label: {
-                skipLabel(prefix: "goforward", seconds: settings.seekForward)
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-
+            // 下一集
             Button {
                 player.next()
-                toastMessage = "下一集"
             } label: {
-                Image(systemName: "forward.end.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-        }
-        .frame(width: width, height: 82)
-    }
 
-    private func skipLabel(prefix: String, seconds: Double) -> some View {
-        let supported: [Int] = [10, 15, 30, 45, 60, 75, 90]
-        let s = Int(seconds)
-        let symbol = supported.contains(s) ? "\(prefix).\(s)" : prefix
-        return VStack(spacing: 0) {
-            Image(systemName: symbol)
-                .font(.system(size: 25, weight: .semibold))
-            if !supported.contains(s) {
-                Text("\(s) 秒")
-                    .font(.system(size: 9, weight: .semibold))
+            // 右：循环模式（列表循环 / 单曲循环）
+            Button {
+                let nextMode: PlayMode = isRepeatOne ? .repeatAll : .repeatOne
+                player.setPlayMode(nextMode)
+                toastMessage = nextMode.title
+            } label: {
+                Image(systemName: isRepeatOne ? "repeat.1" : "repeat")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Color.white.opacity(0.24), in: Circle())
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
-        .foregroundStyle(.white.opacity(0.92))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
+        .frame(width: width)
     }
 
-    // MARK: - 底部功能
+    // MARK: - 音量滑条
 
-    private func bottomRow(contentWidth: CGFloat, itemWidth: CGFloat, spacing: CGFloat) -> some View {
-        CompatGlassGroup(spacing: spacing) {
-            HStack(spacing: spacing) {
-                Menu {
-                    ForEach(speedOptions, id: \.self) { speed in
-                        Button {
-                            player.setRate(speed)
-                            toastMessage = "倍速 \(speedText(speed))"
-                        } label: {
-                            if abs(player.rate - speed) < 0.001 {
-                                Label(speedText(speed), systemImage: "checkmark")
-                            } else {
-                                Text(speedText(speed))
-                            }
-                        }
+    private func volumeRow(width: CGFloat) -> some View {
+        let vol = draggingVolume ? dragVolume : player.volume
+        return HStack(spacing: 14) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.78))
+            GeometryReader { g in
+                let barW = g.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.28))
+                    Capsule().fill(Color.white.opacity(0.9)).frame(width: barW * CGFloat(max(0, min(1, vol))))
+                }
+                .frame(height: 5)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0).onChanged { value in
+                        draggingVolume = true
+                        dragVolume = Double(max(0, min(1, value.location.x / max(1, barW))))
+                    }.onEnded { value in
+                        let v = Double(max(0, min(1, value.location.x / max(1, barW))))
+                        player.setVolume(v)
+                        draggingVolume = false
+                    }
+                )
+            }
+            .frame(height: 30)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.78))
+        }
+        .frame(width: width)
+    }
+
+    // MARK: - 底部行：iPhone 输出 + 4 个功能圆钮
+
+    private func bottomRow(width: CGFloat) -> some View {
+        HStack {
+            // 设备输出 / AirPlay 路由选择
+            HStack(spacing: 8) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 21, weight: .medium))
+                Text("iPhone")
+                    .font(.system(size: 16, weight: .medium))
+            }
+            .foregroundStyle(.white)
+            .padding(.trailing, 12)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+            .background(RoutePickerOverlay())
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 18) {
+                Button {
+                    showSleepSheet = true
+                } label: {
+                    Image(systemName: player.sleepMode == .off ? "moon.zzz" : "moon.zzz.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showBookmarksSheet = true
+                } label: {
+                    Image(systemName: "bookmark")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                        showQueue = true
+                        showMoreMenu = false
                     }
                 } label: {
-                    toolLabel(icon: "speedometer", text: speedText(player.rate), active: abs(player.rate - 1.0) > 0.001, width: itemWidth)
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(showQueue ? Color.black.opacity(0.75) : Color.white)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(showQueue ? Color.white.opacity(0.85) : Color.clear))
                 }
                 .buttonStyle(.plain)
-                .frame(width: itemWidth, height: 56)
 
                 Button {
-                    showSleep = true
+                    withAnimation(.easeInOut(duration: 0.2)) { showMoreMenu.toggle() }
                 } label: {
-                    toolLabel(icon: "moon.zzz.fill", text: sleepTitle, active: player.sleepMode != .off, width: itemWidth)
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(width: itemWidth, height: 56)
-
-                Button {
-                    addBookmark()
-                } label: {
-                    toolLabel(icon: "bookmark.fill", text: "加书签", active: false, width: itemWidth)
-                }
-                .buttonStyle(.plain)
-                .frame(width: itemWidth, height: 56)
-
-                Button {
-                    showBookmarks = true
-                } label: {
-                    toolLabel(icon: "bookmark", text: "书签", active: false, width: itemWidth)
-                }
-                .buttonStyle(.plain)
-                .frame(width: itemWidth, height: 56)
-
-                Button {
-                    showSkipOptions = true
-                } label: {
-                    toolLabel(icon: "scissors", text: "片头尾", active: skipOptionsActive, width: itemWidth)
-                }
-                .buttonStyle(.plain)
-                .frame(width: itemWidth, height: 56)
             }
         }
-        .frame(width: contentWidth, height: 56)
-    }
-
-    private var skipOptionsActive: Bool {
-        let s = player.currentBookSettings
-        return s.skipIntroEnabled || s.skipOutroEnabled
-    }
-
-    private var sleepTitle: String {
-        switch player.sleepMode {
-        case .off: return "定时"
-        case .minutes: return TimeFormat.clock(Double(player.sleepRemaining))
-        case .endOfEpisode: return "本集完"
-        case .episodes: return "剩\(player.sleepRemaining)集"
-        }
-    }
-
-    private func speedText(_ speed: Double) -> String {
-        if speed == speed.rounded() { return String(format: "%.0fx", speed) }
-        return String(format: "%.2gx", speed)
-    }
-
-    private func toolLabel(icon: String, text: String, active: Bool, width: CGFloat) -> some View {
-        let color: Color = active ? settings.accentColor : Color.white.opacity(0.9)
-        return VStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(height: 17)
-            Text(text)
-                .font(.system(size: 10, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .foregroundStyle(color)
-        .frame(width: width, height: 56)
-        .compatGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(width: width)
     }
 
     private func errorBanner(_ message: String, width: CGFloat) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
                 .foregroundStyle(.orange)
             Text(message)
                 .font(.system(size: 12))
                 .foregroundStyle(.white)
                 .lineLimit(2)
-                .layoutPriority(1)
-            Spacer(minLength: 4)
-            Button("重试") {
-                player.retry()
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("重试") { player.retry() }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(width: width)
+        .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - 图 7：更多弹出窗口（磨砂卡片 + 展开行 + 三格分隔行 + 功能列表）
+
+    private func moreMenuCard(width: CGFloat, maxH: CGFloat, book: Book) -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                // 1. 可展开行：播放倍速
+                menuExpandHeader(title: "倍速选择", icon: "speedometer", expanded: expandSpeed) {
+                    withAnimation(.easeInOut(duration: 0.2)) { expandSpeed.toggle() }
+                }
+                if expandSpeed {
+                    speedGrid
+                    menuDivider()
+                }
+
+                // 2. 三列分隔动作格（-15s / 还原 / +30s）
+                HStack(spacing: 0) {
+                    menuTripleCell(icon: "arrow.left", label: "-\(Int(settings.seekBackward))s") {
+                        player.skip(by: -settings.seekBackward)
+                    }
+                    menuVerticalLine()
+                    menuTripleCell(icon: "arrow.counterclockwise", label: "还原") {
+                        player.setRate(1.0)
+                        toastMessage = "已还原为 1.0 倍速"
+                    }
+                    menuVerticalLine()
+                    menuTripleCell(icon: "arrow.right", label: "+\(Int(settings.seekForward))s") {
+                        player.skip(by: settings.seekForward)
+                    }
+                }
+                .frame(height: 76)
+                .background(Color.white.opacity(0.06))
+
+                menuDivider()
+
+                // 3. 可展开行：睡眠定时
+                menuExpandHeader(title: player.sleepMode == .off ? "睡眠定时" : "睡眠定时（已开启）",
+                                 icon: "timer", expanded: expandSleep) {
+                    withAnimation(.easeInOut(duration: 0.2)) { expandSleep.toggle() }
+                }
+                if expandSleep {
+                    sleepGrid
+                    menuDivider()
+                }
+
+                // 4. 下载本集
+                menuActionRow(title: downloads.isDownloaded(book, player.currentEpisode ?? Episode(title: "", url: "")) ? "已下载本集" : "下载本集…",
+                              icon: "arrow.down.circle") {
+                    if let ep = player.currentEpisode {
+                        downloads.download(book: book, episode: ep)
+                    }
+                    withAnimation { showMoreMenu = false }
+                }
+
+                menuDivider()
+
+                // 5. 跳过片头片尾
+                menuActionRow(title: "片头片尾跳过…", icon: "scissors") {
+                    showMoreMenu = false
+                    showSkipSheet = true
+                }
+
+                menuDivider()
+
+                // 6. 收藏到书架
+                menuActionRow(title: library.isOnShelf(book) ? "移出书架" : "加入书架",
+                              icon: library.isOnShelf(book) ? "books.vertical.fill" : "books.vertical") {
+                    library.toggleShelf(book)
+                    toastMessage = library.isOnShelf(book) ? "已加入书架" : "已移出书架"
+                }
+
+                menuDivider()
+
+                // 7. 查看书籍详情
+                menuActionRow(title: "查看书籍详情", icon: "list.bullet.rectangle") {
+                    showMoreMenu = false
+                    showBookDetailSheet = true
+                }
             }
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(.white)
-            .buttonStyle(.plain)
-            .fixedSize()
+        }
+        .scrollIndicators(.hidden)
+        .frame(width: width)
+        .frame(maxHeight: maxH)
+        .fixedSize(horizontal: true, vertical: false)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.42))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 0.8))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func menuExpandHeader(title: String, icon: String, expanded: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 12)
+                Text(title)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 4)
+                Image(systemName: icon)
+                    .font(.system(size: 19))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 58)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) { menuDivider() }
+    }
+
+    private func menuActionRow(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 4)
+                Image(systemName: icon)
+                    .font(.system(size: 19))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 24)
+            .padding(.leading, 10)
+            .frame(height: 56)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var speedGrid: some View {
+        let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 0), count: 3)
+        return LazyVGrid(columns: cols, spacing: 8) {
+            ForEach(speeds, id: \.self) { sp in
+                let active = abs(player.rate - sp) < 0.01
+                Button {
+                    player.setRate(sp)
+                } label: {
+                    Text(formatSpeed(sp))
+                        .font(.system(size: 14, weight: active ? .bold : .medium))
+                        .foregroundStyle(active ? Color.yellow : Color.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(active ? Color.white.opacity(0.14) : Color.clear))
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(width: width)
-        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Color.white.opacity(0.04))
     }
 
-    // MARK: - 加书签
+    private var sleepGrid: some View {
+        let items: [(String, SleepTimerMode)] = [
+            ("15分钟", .minutes(15)), ("30分钟", .minutes(30)), ("60分钟", .minutes(60)),
+            ("播完本集", .endOfEpisode), ("再播2集", .episodes(2)), ("关闭定时", .off)
+        ]
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+        return LazyVGrid(columns: cols, spacing: 8) {
+            ForEach(0..<items.count, id: \.self) { i in
+                let pair = items[i]
+                Button {
+                    if pair.1 == .off { player.clearSleepTimer() } else { player.setSleepTimer(pair.1) }
+                } label: {
+                    Text(pair.0)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.04))
+    }
 
-    private func addBookmark() {
-        guard let book = player.book, let episode = player.currentEpisode else { return }
-        _ = library.addBookmark(book: book, episode: episode, position: player.currentTime, note: "")
-        toastMessage = "已在 \(TimeFormat.clock(player.currentTime)) 添加书签"
+    private func menuTripleCell(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white)
+                Text(label)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 76)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func menuDivider() -> some View {
+        Rectangle().fill(Color.white.opacity(0.14)).frame(height: 0.5)
+    }
+
+    private func menuVerticalLine() -> some View {
+        Rectangle().fill(Color.white.opacity(0.16)).frame(width: 0.5, height: 50)
+    }
+
+    // MARK: - 图 6：待播清单 / 播放列表面板
+
+    private func queueOverlay(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            background(width: width, height: height)
+
+            VStack(spacing: 0) {
+                // 顶部把手
+                Capsule()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(width: 56, height: 5)
+                    .padding(.vertical, 12)
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) { showQueue = false }
+                    }
+
+                // 当前播放置顶行 + 星标/更多圆钮
+                HStack(spacing: 12) {
+                    CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 10, sourceId: player.book?.sourceId)
+                        .frame(width: 50, height: 50)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(player.currentEpisode?.title ?? "")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(player.book?.title ?? "")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        if let book = player.book { library.toggleShelf(book) }
+                    } label: {
+                        Image(systemName: player.book.map { library.isOnShelf($0) } ?? false ? "star.fill" : "star")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.white.opacity(0.18), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        showMoreMenu = true
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.white.opacity(0.18), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 10)
+                .padding(.bottom, 22)
+
+                // 待播清单标题 + 集数
+                HStack {
+                    Text("待播清单")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text("\(player.episodes.count) 集")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                }
+                .padding(.horizontal, 28)
+                .padding(.bottom, 14)
+
+                // 曲目列表（底部渐隐）
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(Array(player.episodes.enumerated()), id: \.element.id) { idx, episode in
+                                let isCurrent = idx == player.index
+                                Button {
+                                    if idx != player.index {
+                                        player.selectEpisode(at: idx)
+                                    }
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) { showQueue = false }
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 9, sourceId: player.book?.sourceId)
+                                            .frame(width: 52, height: 52)
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(episode.title)
+                                                .font(.system(size: 16, weight: isCurrent ? .bold : .medium))
+                                                .foregroundStyle(isCurrent ? settings.accentColor : Color.white)
+                                                .lineLimit(1)
+                                            Text(subtitleText)
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(.white.opacity(0.55))
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                        Image(systemName: isCurrent ? "speaker.wave.2.fill" : "line.3.horizontal")
+                                            .font(.system(size: 17, weight: .medium))
+                                            .foregroundStyle(isCurrent ? settings.accentColor : Color.white.opacity(0.38))
+                                    }
+                                    .padding(.horizontal, 28)
+                                    .padding(.vertical, 7)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(idx)
+                            }
+                        }
+                        .padding(.bottom, 28)
+                    }
+                    .scrollIndicators(.hidden)
+                    .overlay(alignment: .bottom) {
+                        LinearGradient(colors: [Color.clear, Color.black.opacity(0.22)],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: 34)
+                            .allowsHitTesting(false)
+                    }
+                    .onAppear {
+                        guard player.index >= 0, player.index < player.episodes.count else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            proxy.scrollTo(player.index, anchor: .top)
+                        }
+                    }
+                }
+
+                // 底部：iPhone 输出 + 功能圆钮
+                HStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: "iphone")
+                            .font(.system(size: 22))
+                        Text("iPhone")
+                            .font(.system(size: 16, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(height: 46)
+                    .contentShape(Rectangle())
+                    .background(RoutePickerOverlay())
+
+                    Spacer()
+
+                    HStack(spacing: 18) {
+                        Button {
+                            showSleepSheet = true
+                        } label: {
+                            Image(systemName: "bubble.left")
+                                .font(.system(size: 21))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 44)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showQueue = false }
+                        } label: {
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(Color.black.opacity(0.7))
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(Color.white.opacity(0.85)))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showBookmarksSheet = true
+                        } label: {
+                            Image(systemName: "bookmark")
+                                .font(.system(size: 20))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 44)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showMoreMenu = true
+                        } label: {
+                            Image(systemName: "text.bubble")
+                                .font(.system(size: 20))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.bottom, 18)
+            }
+        }
+        .frame(width: width, height: height)
+        .gesture(
+            DragGesture(minimumDistance: 30).onEnded { value in
+                if value.translation.height > 110 {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) { showQueue = false }
+                }
+            }
+        )
     }
 }
 
-// MARK: - 章节列表弹窗
-
-struct ChaptersSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var player: PlayerController
-    @EnvironmentObject private var library: LibraryStore
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("全部章节")
-                        .font(.system(size: 20, weight: .bold))
-                    Text("\(player.book?.title ?? "") · 共 \(player.episodes.count) 集")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                GlassCircleButton(systemImage: "xmark", size: 36, iconSize: 14) { dismiss() }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 8)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(player.episodes.enumerated()), id: \.element.id) { idx, episode in
-                            Button {
-                                player.selectEpisode(at: idx)
-                                dismiss()
-                            } label: {
-                                EpisodeRow(index: idx,
-                                           episode: episode,
-                                           progress: library.progress(bookId: player.book?.id ?? "", episodeUrl: episode.url),
-                                           isCurrent: idx == player.index)
-                            }
-                            .buttonStyle(.plain)
-                            .id(idx)
-                            Rectangle()
-                                .fill(Color.primary.opacity(0.06))
-                                .frame(height: 0.5)
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 30)
-                }
-                .scrollIndicators(.hidden)
-                .onAppear {
-                    guard player.index > 0 else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        proxy.scrollTo(player.index, anchor: .center)
-                    }
-                }
-            }
-        }
-        .presentationDetents([.large])
+/// 原生 AirPlay / 蓝牙播放设备选择按钮（透明覆盖在 iPhone 文字按钮上方）
+private struct RoutePickerOverlay: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = .white
+        picker.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(picker)
+        NSLayoutConstraint.activate([
+            picker.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            picker.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            picker.topAnchor.constraint(equalTo: container.topAnchor),
+            picker.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
     }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 // MARK: - 定时关闭弹窗

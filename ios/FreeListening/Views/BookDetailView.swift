@@ -78,7 +78,7 @@ struct BookDetailView: View {
 
     private var hero: some View {
         HStack(alignment: .top, spacing: 16) {
-            CoverImage(url: fullBook.coverUrl, cornerRadius: 20)
+            CoverImage(url: fullBook.coverUrl, cornerRadius: 20, sourceId: fullBook.sourceId)
                 .frame(width: 132, height: 132)
                 .shadow(color: .black.opacity(0.22), radius: 18, x: 0, y: 10)
 
@@ -249,33 +249,62 @@ struct BookDetailView: View {
     // MARK: - 数据加载
 
     private func loadDetail() {
-        if episodes.isEmpty {
-            loadingEpisodes = true
-        }
-        loadingDetail = true
         loadError = nil
-        plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl) { result in
-            self.loadingDetail = false
-            self.loadingEpisodes = false
-            switch result {
-            case .failure(let error):
-                self.loadError = error.localizedDescription
-            case .success(let detail):
-                var updated = self.fullBook
-                if let title = detail.title, !title.isEmpty { updated.title = title }
-                if let intro = detail.intro, !intro.isEmpty { updated.intro = intro }
-                if let author = detail.author, !author.isEmpty { updated.author = author }
-                if let artist = detail.artist, !artist.isEmpty { updated.artist = artist }
-                if let cover = detail.coverUrl, !cover.isEmpty { updated.coverUrl = cover }
-                if let status = detail.status, !status.isEmpty { updated.status = status }
-                if !detail.episodes.isEmpty {
-                    self.episodes = detail.episodes
-                    self.library.cacheEpisodes(bookId: updated.id, episodes: detail.episodes)
+        if episodes.isEmpty {
+            // 1. 先只取第一页，快速显示节目信息与首批章节；播放解析在独立音频队列执行，不再被翻页卡住
+            loadingEpisodes = true
+            loadingDetail = true
+            plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: false) { result in
+                self.loadingDetail = false
+                self.loadingEpisodes = false
+                switch result {
+                case .failure(let error):
+                    self.loadError = error.localizedDescription
+                case .success(let detail):
+                    self.applyDetail(detail)
+                    self.mergeFullEpisodes(known: detail.episodes)
                 }
-                self.fullBook = updated
-                self.library.refreshBook(updated)
+            }
+        } else {
+            // 已有目录缓存时走增量更新（只拉最新与变动页，大幅减少对限流站点请求次数）
+            loadingDetail = true
+            plugins.updateEpisodes(sourceId: book.sourceId, bookUrl: book.bookUrl, known: episodes) { result in
+                self.loadingDetail = false
+                switch result {
+                case .failure(let error):
+                    self.loadError = error.localizedDescription
+                case .success(let detail):
+                    self.applyDetail(detail)
+                }
             }
         }
+    }
+
+    private func mergeFullEpisodes(known: [Episode]) {
+        guard !known.isEmpty else { return }
+        loadingDetail = true
+        plugins.updateEpisodes(sourceId: book.sourceId, bookUrl: book.bookUrl, known: known) { result in
+            self.loadingDetail = false
+            if case .success(let detail) = result {
+                self.applyDetail(detail)
+            }
+        }
+    }
+
+    private func applyDetail(_ detail: BookDetailResult) {
+        var updated = self.fullBook
+        if let title = detail.title, !title.isEmpty { updated.title = title }
+        if let intro = detail.intro, !intro.isEmpty { updated.intro = intro }
+        if let author = detail.author, !author.isEmpty { updated.author = author }
+        if let artist = detail.artist, !artist.isEmpty { updated.artist = artist }
+        if let cover = detail.coverUrl, !cover.isEmpty { updated.coverUrl = cover }
+        if let status = detail.status, !status.isEmpty { updated.status = status }
+        if !detail.episodes.isEmpty {
+            self.episodes = detail.episodes
+            self.library.cacheEpisodes(bookId: updated.id, episodes: detail.episodes)
+        }
+        self.fullBook = updated
+        self.library.refreshBook(updated)
     }
 
     // MARK: - 操作

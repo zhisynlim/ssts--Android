@@ -28,6 +28,7 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var rate: Double = 1.0
     @Published var errorMessage: String?
     @Published var loadingStage: String = ""
+    @Published var volume: Double = 1.0
     @Published var sleepMode: SleepTimerMode = .off
     @Published var sleepRemaining: Int = 0
 
@@ -48,6 +49,10 @@ final class PlayerController: NSObject, ObservableObject {
     private var artworkTask: URLSessionDataTask?
     private var artworkBookId: String?
     private var fadeTimer: Timer?
+    private var currentLoader: AudioResourceLoader?
+    private var lastResolvedAudio: AudioResolve?
+    private var lastUseCustomLoader = true
+    private var autoRecoverStep = 0
 
     private override init() {
         super.init()
@@ -149,21 +154,119 @@ final class PlayerController: NSObject, ObservableObject {
 
     // MARK: - 播放入口
 
-    func play(book: Book, episodes: [Episode], index: Int, resume: Bool = true) {
+    func play(book: Book, episodes: [Episode], index: Int, resume: Bool = true, startAt: Double? = nil) {
         guard index >= 0, index < episodes.count else { return }
-        let sameEpisode = self.book?.id == book.id && self.index == index && player.currentItem != nil
+        let sameEpisode = self.book?.id == book.id && self.currentEpisode?.url == episodes[index].url && player.currentItem != nil
         self.book = book
         self.episodes = episodes
         self.index = index
-        self.startOverride = nil
+        self.startOverride = startAt
         library.remember(book)
         let s = library.settings(for: book.id)
         rate = s.speed
-        if sameEpisode {
+        volume = s.volume
+        if sameEpisode && startAt == nil {
             if !isPlaying { resumePlayback() }
             return
         }
         startLoadingEpisode(resume: resume)
+    }
+
+    /// 书架列表右侧播放按钮：直接续播上次进度（没有进度则从第 1 集开始）。
+    func playQuick(book: Book) {
+        library.remember(book)
+        let cached = library.episodes(for: book.id)
+        if !cached.isEmpty {
+            var targetIndex = 0
+            var resume = true
+            if let p = library.lastProgress(bookId: book.id),
+               let idx = cached.firstIndex(where: { $0.url == p.episodeUrl }) {
+                if p.duration > 0 && p.position >= p.duration - 1 && idx + 1 < cached.count {
+                    targetIndex = idx + 1
+                    resume = false
+                } else {
+                    targetIndex = idx
+                }
+            }
+            play(book: book, episodes: cached, index: targetIndex, resume: resume)
+            // 后台增量补齐完整目录，供播放列表切换
+            plugins.updateEpisodes(sourceId: book.sourceId, bookUrl: book.bookUrl, known: cached) { [weak self] result in
+                guard let self = self, self.book?.id == book.id, case .success(let d) = result, !d.episodes.isEmpty else { return }
+                let curUrl = self.currentEpisode?.url
+                self.episodes = d.episodes
+                if let curUrl = curUrl, let newIdx = d.episodes.firstIndex(where: { $0.url == curUrl }) {
+                    self.index = newIdx
+                }
+                self.library.cacheEpisodes(bookId: book.id, episodes: d.episodes)
+            }
+        } else {
+            toastDownloadOrStatus("正在加载目录并准备播放…")
+            isLoading = true
+            loadingStage = "正在读取目录…"
+            plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: false) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .failure(let error):
+                    self.isLoading = false
+                    self.loadingStage = ""
+                    self.errorMessage = "目录加载失败：" + error.localizedDescription
+                    self.toastDownloadOrStatus("目录加载失败，请稍后重试")
+                case .success(let detail):
+                    guard !detail.episodes.isEmpty else {
+                        self.isLoading = false
+                        self.loadingStage = ""
+                        self.toastDownloadOrStatus("该源暂未返回章节")
+                        return
+                    }
+                    var bookInfo = book
+                    if let artist = detail.artist, !artist.isEmpty { bookInfo.artist = artist }
+                    if let cover = detail.coverUrl, !cover.isEmpty { bookInfo.coverUrl = cover }
+                    self.library.cacheEpisodes(bookId: book.id, episodes: detail.episodes)
+                    var idx = 0
+                    var resume = true
+                    if let p = self.library.lastProgress(bookId: book.id),
+                       let found = detail.episodes.firstIndex(where: { $0.url == p.episodeUrl }) {
+                        idx = found
+                        resume = p.position < (p.duration > 0 ? p.duration - 1 : 0)
+                    }
+                    self.play(book: bookInfo, episodes: detail.episodes, index: idx, resume: resume)
+                    self.plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: true) { [weak self] fullRes in
+                        guard let self = self, self.book?.id == book.id, case .success(let full) = fullRes, !full.episodes.isEmpty else { return }
+                        let curUrl = self.currentEpisode?.url
+                        self.episodes = full.episodes
+                        if let curUrl = curUrl, let newIdx = full.episodes.firstIndex(where: { $0.url == curUrl }) {
+                            self.index = newIdx
+                        }
+                        self.library.cacheEpisodes(bookId: book.id, episodes: full.episodes)
+                    }
+                }
+            }
+        }
+        NotificationCenter.default.post(name: NSNotification.Name("flOpenPlayer"), object: nil)
+    }
+
+    private func toastDownloadOrStatus(_ message: String) {
+        DownloadManager.shared.toastMessage = message
+    }
+
+    /// 跨书跳转任意书签并定位到书签时间。
+    func jumpToBookmark(book: Book, mark: Bookmark) {
+        let cached = library.episodes(for: book.id)
+        if let idx = cached.firstIndex(where: { $0.url == mark.episodeUrl }) {
+            play(book: book, episodes: cached, index: idx, resume: true, startAt: mark.position)
+            NotificationCenter.default.post(name: NSNotification.Name("flOpenPlayer"), object: nil)
+            return
+        }
+        let fallback = Episode(title: mark.episodeTitle.isEmpty ? "书签" : mark.episodeTitle, url: mark.episodeUrl)
+        play(book: book, episodes: [fallback], index: 0, resume: true, startAt: mark.position)
+        NotificationCenter.default.post(name: NSNotification.Name("flOpenPlayer"), object: nil)
+        plugins.bookDetail(sourceId: book.sourceId, bookUrl: book.bookUrl, fullPages: true) { [weak self] result in
+            guard let self = self, self.book?.id == book.id, case .success(let d) = result,
+                  !d.episodes.isEmpty, self.currentEpisode?.url == mark.episodeUrl else { return }
+            self.episodes = d.episodes
+            self.index = d.episodes.firstIndex(where: { $0.url == mark.episodeUrl }) ?? 0
+            self.library.cacheEpisodes(bookId: book.id, episodes: d.episodes)
+        }
     }
 
     private func startLoadingEpisode(resume: Bool) {
@@ -171,8 +274,12 @@ final class PlayerController: NSObject, ObservableObject {
         let episode = episodes[index]
         loadGeneration += 1
         let gen = loadGeneration
+        autoRecoverStep = 0
+        lastResolvedAudio = nil
         bufferWatchdog?.cancel()
         bufferWatchdog = nil
+        currentLoader?.invalidate()
+        currentLoader = nil
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         player.pause()
@@ -184,6 +291,17 @@ final class PlayerController: NSObject, ObservableObject {
         currentTime = 0
         duration = library.progress(bookId: book.id, episodeUrl: episode.url)?.duration ?? 0
 
+        // 优先本地已下载音频：零解析延迟，离线也能播
+        if let localURL = DownloadManager.shared.localURL(bookId: book.id, episodeUrl: episode.url) {
+            isResolving = false
+            loadingStage = "正在打开本地音频…"
+            let asset = AVURLAsset(url: localURL, options: nil)
+            let item = AVPlayerItem(asset: asset)
+            item.audioTimePitchAlgorithm = .timeDomain
+            beginWithItem(item, episode: episode, headers: [:], resume: resume, generation: gen, useCustomLoader: false)
+            return
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 35) { [weak self] in
             guard let self = self, self.loadGeneration == gen, self.isResolving else { return }
             self.loadGeneration += 1
@@ -191,7 +309,7 @@ final class PlayerController: NSObject, ObservableObject {
             self.isLoading = false
             self.isPlaying = false
             self.loadingStage = ""
-            self.errorMessage = "解析播放地址超时，请点重试（或换一集试试）"
+            self.errorMessage = "解析播放地址超时，请点重试或换一集试试"
         }
 
         plugins.resolveAudio(sourceId: book.sourceId, episodeUrl: episode.url) { [weak self] result in
@@ -199,39 +317,69 @@ final class PlayerController: NSObject, ObservableObject {
             self.isResolving = false
             switch result {
             case .failure(let error):
-                self.isLoading = false
-                self.isPlaying = false
-                self.loadingStage = ""
-                self.errorMessage = "音频解析失败：" + error.localizedDescription
+                // 解析失败先自动尝试 WebView 嗅探兜底一次
+                self.autoRecoverStep = 1
+                self.attemptSniffFallback(resume: resume, generation: gen, reason: error.localizedDescription)
             case .success(let audio):
+                self.lastResolvedAudio = audio
                 self.loadingStage = "正在加载音频…"
-                self.beginPlayback(audio: audio, episode: episode, resume: resume, generation: gen)
+                self.beginPlayback(audio: audio, episode: episode, resume: resume, generation: gen, useCustomLoader: true)
             }
         }
     }
 
-    private func beginPlayback(audio: AudioResolve, episode: Episode, resume: Bool, generation: Int) {
+    private func beginPlayback(audio: AudioResolve, episode: Episode, resume: Bool, generation: Int, useCustomLoader: Bool) {
         guard generation == loadGeneration else { return }
         guard let url = URL(string: audio.url) else {
-            isLoading = false
-            loadingStage = ""
-            errorMessage = "音频地址无效"
+            attemptSniffFallback(resume: resume, generation: generation, reason: "音频地址无效")
             return
         }
         configureAudioSession()
-        let s = currentBookSettings
+        currentLoader?.invalidate()
+        currentLoader = nil
+        lastUseCustomLoader = useCustomLoader
 
         var headers = audio.headers
         func hasHeader(_ name: String) -> Bool {
             headers.keys.contains { $0.lowercased() == name.lowercased() }
         }
         if !hasHeader("User-Agent") { headers["User-Agent"] = PluginRuntime.mobileUA() }
-        if !hasHeader("Referer"), let ref = PluginManager.shared.source(id: book?.sourceId ?? "")?.url, !ref.isEmpty {
-            headers["Referer"] = ref
+        if !hasHeader("Referer") {
+            // 防盗链校验通常要求 Referer 为章节页或站点页面，优先使用章节页地址
+            headers["Referer"] = episode.url.hasPrefix("http") ? episode.url : (plugins.source(id: book?.sourceId ?? "")?.url ?? "")
         }
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let item = AVPlayerItem(asset: asset)
-        item.audioTimePitchAlgorithm = .timeDomain
+
+        isLoading = true
+        let item: AVPlayerItem?
+        let lowerPath = url.path.lowercased()
+        // HLS (m3u8) 交给系统 AVPlayer 原生处理播放列表与分片；本地 file:// 直接播放；其余非 HLS 音频走自定义资源加载器保证请求头与 Cookie 完整。
+        if url.isFileURL || lowerPath.hasSuffix(".m3u8") {
+            lastUseCustomLoader = false
+            let asset = AVURLAsset(url: url, options: url.isFileURL ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let built = AVPlayerItem(asset: asset)
+            built.audioTimePitchAlgorithm = .timeDomain
+            item = built
+        } else if useCustomLoader {
+            let loader = AudioResourceLoader(headers: headers)
+            currentLoader = loader
+            item = loader.attach(to: url)
+        } else {
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            let built = AVPlayerItem(asset: asset)
+            built.audioTimePitchAlgorithm = .timeDomain
+            item = built
+        }
+
+        guard let finalItem = item else {
+            attemptSniffFallback(resume: resume, generation: generation, reason: "无法创建播放器项")
+            return
+        }
+        beginWithItem(finalItem, episode: episode, headers: headers, resume: resume, generation: generation, useCustomLoader: lastUseCustomLoader)
+    }
+
+    private func beginWithItem(_ item: AVPlayerItem, episode: Episode, headers: [String: String], resume: Bool, generation: Int, useCustomLoader: Bool) {
+        guard generation == loadGeneration else { return }
+        let s = currentBookSettings
 
         if let oldEnd = endObserver {
             NotificationCenter.default.removeObserver(oldEnd)
@@ -260,12 +408,14 @@ final class PlayerController: NSObject, ObservableObject {
         currentTime = startTime
         duration = library.progress(bookId: book?.id ?? "", episodeUrl: episode.url)?.duration ?? 0
         rate = s.speed
+        volume = s.volume
         player.volume = Float(min(1, max(0, s.volume)))
         player.replaceCurrentItem(with: item)
+        player.rate = 0
 
         itemStatusObservation = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
             DispatchQueue.main.async {
-                guard let self = self, self.player.currentItem === item else { return }
+                guard let self = self, self.player.currentItem === item, self.loadGeneration == generation else { return }
                 switch item.status {
                 case .readyToPlay:
                     self.bufferWatchdog?.cancel()
@@ -273,6 +423,7 @@ final class PlayerController: NSObject, ObservableObject {
                     let itemDuration = item.duration.seconds
                     if itemDuration.isFinite && itemDuration > 0 { self.duration = itemDuration }
                     self.isLoading = false
+                    self.isResolving = false
                     self.loadingStage = ""
                     if let seekTarget = self.pendingSeek {
                         self.pendingSeek = nil
@@ -295,10 +446,8 @@ final class PlayerController: NSObject, ObservableObject {
                 case .failed:
                     self.bufferWatchdog?.cancel()
                     self.bufferWatchdog = nil
-                    self.isLoading = false
-                    self.isPlaying = false
-                    self.loadingStage = ""
-                    self.errorMessage = item.error?.localizedDescription ?? "音频加载失败，请重试或换源"
+                    let desc = item.error?.localizedDescription ?? "音频加载失败"
+                    self.handlePlaybackFailure(resume: resume, generation: generation, reason: desc)
                 case .unknown:
                     break
                 @unknown default:
@@ -311,14 +460,64 @@ final class PlayerController: NSObject, ObservableObject {
         let watchdog = DispatchWorkItem { [weak self] in
             guard let self = self, generation == self.loadGeneration,
                   self.player.currentItem === item, self.isLoading else { return }
-            self.isLoading = false
-            self.isPlaying = false
-            self.loadingStage = ""
             self.player.pause()
-            self.errorMessage = "音频加载超时，请检查网络后点重试"
+            self.handlePlaybackFailure(resume: resume, generation: generation, reason: "音频缓冲超时")
         }
         bufferWatchdog = watchdog
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: watchdog)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: watchdog)
+    }
+
+    /// 播放失败/超时时按阶梯自动恢复：1. WebView 浏览器嗅探新地址 -> 2. 换普通 AVURLAsset 直链方式再试 -> 3. 给出明确提示。
+    private func handlePlaybackFailure(resume: Bool, generation: Int, reason: String) {
+        guard generation == loadGeneration else { return }
+        if autoRecoverStep == 0 {
+            autoRecoverStep = 1
+            attemptSniffFallback(resume: resume, generation: generation, reason: reason)
+        } else if autoRecoverStep == 1, let original = lastResolvedAudio, lastUseCustomLoader {
+            autoRecoverStep = 2
+            loadingStage = "正在换用兼容模式播放…"
+            isLoading = true
+            isResolving = false
+            beginPlayback(audio: original, episode: episodes[index], resume: resume, generation: generation, useCustomLoader: false)
+        } else {
+            isResolving = false
+            isLoading = false
+            isPlaying = false
+            loadingStage = ""
+            let friendly = friendlyPlayError(reason)
+            errorMessage = friendly
+            DownloadManager.shared.toastMessage = "本集暂时无法播放，可点重试或在插件页登录该源"
+        }
+    }
+
+    private func attemptSniffFallback(resume: Bool, generation: Int, reason: String) {
+        guard let book = book, index >= 0, index < episodes.count else { return }
+        let episode = episodes[index]
+        isResolving = true
+        isLoading = true
+        loadingStage = "正在通过网页重新嗅探音频…"
+        plugins.fallbackAudio(sourceId: book.sourceId, episodeUrl: episode.url) { [weak self] result in
+            guard let self = self, self.loadGeneration == generation else { return }
+            self.isResolving = false
+            switch result {
+            case .success(let audio):
+                self.loadingStage = "正在加载音频…"
+                self.beginPlayback(audio: audio, episode: episode, resume: resume, generation: generation, useCustomLoader: true)
+            case .failure:
+                self.handlePlaybackFailure(resume: resume, generation: generation, reason: reason)
+            }
+        }
+    }
+
+    private func friendlyPlayError(_ reason: String) -> String {
+        let lower = reason.lowercased()
+        if reason.contains("许可") || reason.contains("403") || lower.contains("permission") || lower.contains("forbidden") {
+            return "音频链接被拒绝访问（防盗链/登录限制），可点重试或先在插件页登录该源"
+        }
+        if reason.contains("超时") || lower.contains("timed out") {
+            return "音频缓冲超时，请检查网络后点重试"
+        }
+        return "播放失败：" + reason + "（可点重试或换源播放）"
     }
 
     // MARK: - 控制
@@ -428,8 +627,9 @@ final class PlayerController: NSObject, ObservableObject {
         updateNowPlaying()
     }
 
-    func setVolume(_ volume: Double) {
-        let v = min(1, max(0, volume))
+    func setVolume(_ newVolume: Double) {
+        let v = min(1, max(0, newVolume))
+        volume = v
         player.volume = Float(v)
         if let book = book {
             library.updateSettings(bookId: book.id) { $0.volume = v }
@@ -456,6 +656,8 @@ final class PlayerController: NSObject, ObservableObject {
         loadingStage = ""
         fadeTimer?.invalidate()
         fadeTimer = nil
+        currentLoader?.invalidate()
+        currentLoader = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         isPlaying = false
@@ -657,6 +859,11 @@ final class PlayerController: NSObject, ObservableObject {
         guard !book.coverUrl.isEmpty, let url = URL(string: book.coverUrl) else { return }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(PluginRuntime.mobileUA(), forHTTPHeaderField: "User-Agent")
+        if book.coverUrl.contains("hdslb.com") {
+            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        } else if !book.sourceId.isEmpty, let base = plugins.source(id: book.sourceId)?.url {
+            request.setValue(base, forHTTPHeaderField: "Referer")
+        }
         let bookId = book.id
         artworkTask = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
             guard let data = data, let image = UIImage(data: data) else { return }

@@ -2,29 +2,90 @@ import SwiftUI
 
 // MARK: - 封面
 
+final class CoverImageLoader: ObservableObject {
+    @Published var image: UIImage?
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 400
+        c.totalCostLimit = 96 * 1024 * 1024
+        return c
+    }()
+    private var currentKey = ""
+    private var task: URLSessionDataTask?
+
+    deinit { task?.cancel() }
+
+    func load(urlString: String, sourceId: String? = nil) {
+        guard urlString != currentKey || image == nil else { return }
+        currentKey = urlString
+        task?.cancel()
+        image = nil
+        guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+
+        if let cached = Self.cache.object(forKey: urlString as NSString) {
+            self.image = cached
+            return
+        }
+
+        let finishFetch: ([String: String]) -> Void = { [weak self] extraHeaders in
+            guard let self = self, self.currentKey == urlString else { return }
+            var req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 12)
+            req.setValue(PluginRuntime.mobileUA(), forHTTPHeaderField: "User-Agent")
+            // 常见防盗链默认 Referer：B 站图床必须带 bilibili.com Referer，否则 403
+            if urlString.contains("hdslb.com") {
+                req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+            } else if let sid = sourceId, let base = PluginManager.shared.source(id: sid)?.url, !base.isEmpty {
+                req.setValue(base, forHTTPHeaderField: "Referer")
+            }
+            for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+            if req.value(forHTTPHeaderField: "Cookie") == nil,
+               let cookies = HTTPCookieStorage.shared.cookies(for: url), !cookies.isEmpty {
+                req.setValue(cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+            }
+            self.task = URLSession.shared.dataTask(with: req) { data, _, _ in
+                guard let data = data, let img = UIImage(data: data) else { return }
+                Self.cache.setObject(img, forKey: urlString as NSString, cost: data.count)
+                DispatchQueue.main.async {
+                    guard self.currentKey == urlString else { return }
+                    self.image = img
+                }
+            }
+            self.task?.resume()
+        }
+
+        if let sid = sourceId, !sid.isEmpty {
+            PluginManager.shared.coverHeaders(sourceId: sid, coverUrl: urlString, completion: finishFetch)
+        } else {
+            finishFetch([:])
+        }
+    }
+}
+
 struct CoverImage: View {
     let url: String
     var cornerRadius: CGFloat = 16
+    var sourceId: String? = nil
+
+    @StateObject private var loader = CoverImageLoader()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        ZStack {
-            placeholder
-            if let u = URL(string: url), !url.isEmpty {
-                AsyncImage(url: u) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    case .failure:
-                        placeholder
-                    @unknown default:
-                        placeholder.opacity(0.6)
+        Color.clear
+            .overlay {
+                ZStack {
+                    placeholder
+                    if let img = loader.image {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
                     }
                 }
             }
-        }
-        .clipShape(shape)
-        .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 0.5))
+            .clipShape(shape)
+            .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 0.5))
+            .clipped()
+            .onAppear { loader.load(url: url, sourceId: sourceId) }
+            .onChange(of: url) { newValue in loader.load(url: newValue, sourceId: sourceId) }
     }
 
     private var placeholder: some View {

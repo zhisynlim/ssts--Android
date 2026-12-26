@@ -47,7 +47,7 @@ enum FLTab: String, CaseIterable, Identifiable {
         case .discover: return "发现"
         case .search: return "搜索"
         case .plugins: return "插件"
-        case .me: return "我的"
+        case .me: return "设置"
         }
     }
 
@@ -57,7 +57,7 @@ enum FLTab: String, CaseIterable, Identifiable {
         case .discover: return "safari"
         case .search: return "magnifyingglass"
         case .plugins: return "puzzlepiece.extension"
-        case .me: return "person.crop.circle"
+        case .me: return "gearshape"
         }
     }
 
@@ -67,7 +67,7 @@ enum FLTab: String, CaseIterable, Identifiable {
         case .discover: return "safari.fill"
         case .search: return "magnifyingglass"
         case .plugins: return "puzzlepiece.extension.fill"
-        case .me: return "person.crop.circle.fill"
+        case .me: return "gearshape.fill"
         }
     }
 }
@@ -112,6 +112,9 @@ struct RootView: View {
                 .environmentObject(player)
                 .environmentObject(LibraryStore.shared)
                 .environmentObject(PluginManager.shared)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("flOpenPlayer"))) { _ in
+            if player.book != nil { showPlayer = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: .flSwitchTab)) { note in
             if let raw = note.object as? String, let target = FLTab(rawValue: raw) {
@@ -161,7 +164,7 @@ struct FloatingTabBar: View {
             .frame(height: 52)
             .background {
                 if selected {
-                    Capsule().fill(Color.primary.opacity(0.075))
+                    Capsule().fill(settings.accentColor.opacity(0.15))
                 }
             }
             .contentShape(Rectangle())
@@ -178,60 +181,81 @@ struct MiniPlayerBar: View {
     @EnvironmentObject private var settings: SettingsStore
     let onTap: () -> Void
 
+    private var progressFraction: CGFloat {
+        guard player.duration > 0 else { return 0 }
+        return CGFloat(min(1, max(0, player.currentTime / player.duration)))
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            Button(action: onTap) {
-                HStack(spacing: 10) {
-                    CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 10)
-                        .frame(width: 42, height: 42)
-                        .shadow(color: .black.opacity(0.15), radius: 4, x: 0, y: 2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(player.currentEpisode?.title ?? player.book?.title ?? "")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(player.book?.title ?? "")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button(action: onTap) {
+                        HStack(spacing: 11) {
+                            CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 10, sourceId: player.book?.sourceId)
+                                .frame(width: 46, height: 46)
+                                .shadow(color: .black.opacity(0.14), radius: 4, x: 0, y: 2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(player.currentEpisode?.title ?? player.book?.title ?? "")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(player.book?.title ?? "")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        player.toggle()
+                    } label: {
+                        ZStack {
+                            if player.isLoading && !player.isPlaying {
+                                ProgressView().scaleEffect(0.8).tint(.primary)
+                            } else {
+                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 21, weight: .medium))
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                        .frame(width: 34, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        player.next()
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 32, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 62)
+
+                // 迷你播放条底部的橙色细进度线（对应图 3/4/5）
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(settings.accentColor)
+                        .frame(width: max(0, (geo.size.width) * progressFraction), height: 2.5)
                     Spacer(minLength: 0)
                 }
-                .contentShape(Rectangle())
+                .frame(height: 2.5)
             }
-            .buttonStyle(.plain)
-
-            Button {
-                player.toggle()
-            } label: {
-                ZStack {
-                    if player.isLoading {
-                        ProgressView().scaleEffect(0.8)
-                    } else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 19, weight: .bold))
-                            .foregroundStyle(settings.accentColor)
-                    }
-                }
-                .frame(width: 38, height: 38)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                player.next()
-            } label: {
-                Image(systemName: "forward.end.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 34, height: 38)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            .background { Color.clear }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .compatGlass(in: Capsule())
-        .shadow(color: .black.opacity(0.10), radius: 16, x: 0, y: 6)
+        .frame(height: 64.5)
+        .compatGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.08), radius: 14, x: 0, y: 5)
     }
 }
