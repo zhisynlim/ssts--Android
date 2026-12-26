@@ -39,7 +39,7 @@ final class PlayerController: NSObject, ObservableObject {
     private var lastSavedTime: Date = .distantPast
     private var sleepDeadline: Date?
     private var sleepEpisodesLeft: Int = 0
-    private var isResolving = false
+    @Published private(set) var isResolving = false
     private var loadGeneration: Int = 0
     private var bufferWatchdog: DispatchWorkItem?
     private var pendingSeek: Double?
