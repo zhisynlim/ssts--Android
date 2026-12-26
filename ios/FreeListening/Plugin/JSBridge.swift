@@ -200,7 +200,7 @@ final class PluginRuntime {
         ctx.setObject(unsafeBitCast(userAgent, to: AnyObject.self), forKeyedSubscript: "__nUserAgent" as NSString)
 
         let webViewUA: @convention(block) () -> String = {
-            return WebRenderer.webViewUserAgentSync()
+            return WebRenderer.shared.webViewUserAgentSync()
         }
         ctx.setObject(unsafeBitCast(webViewUA, to: AnyObject.self), forKeyedSubscript: "__nWebViewUA" as NSString)
 

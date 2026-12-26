@@ -300,12 +300,11 @@ struct PluginsView: View {
         }
     }
 
-    private func handleFilePick(_ result: Result<[URL], Error>) {
+    private func handleFilePick(_ result: Result<URL, Error>) {
         switch result {
         case .failure(let error):
             toastMessage = "选择文件失败：\(error.localizedDescription)"
-        case .success(let urls):
-            guard let url = urls.first else { return }
+        case .success(let url):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {

@@ -86,7 +86,7 @@ final class PlayerController: NSObject, ObservableObject {
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
-            self?.resume()
+            self?.resumePlayback()
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
