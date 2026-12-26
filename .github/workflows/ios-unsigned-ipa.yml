@@ -44,12 +44,21 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Install XcodeGen
+      - name: Install XcodeGen (prebuilt, fast)
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          curl -fL --retry 3 --connect-timeout 15 -o "$TMP_DIR/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip"
+          unzip -q -o "$TMP_DIR/xcodegen.zip" -d "$TMP_DIR"
+          sudo mkdir -p /usr/local/bin /usr/local/share
+          sudo cp "$TMP_DIR/xcodegen/bin/xcodegen" /usr/local/bin/xcodegen
+          sudo chmod +x /usr/local/bin/xcodegen
+          sudo rm -rf /usr/local/share/xcodegen
+          sudo cp -R "$TMP_DIR/xcodegen/share/xcodegen" /usr/local/share/xcodegen
+          export PATH="/usr/local/bin:$PATH"
+          hash -r
+          /usr/local/bin/xcodegen --version
 
       - name: Generate Xcode project
         working-directory: ios
