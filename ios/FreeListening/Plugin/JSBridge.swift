@@ -496,6 +496,7 @@ final class PluginRuntime {
         var out = Data(count: data.count + kCCBlockSizeAES128)
         var outLen = 0
         let options = CCOptions(kCCOptionECBMode | kCCOptionPKCS7Padding)
+        let outCapacity = out.count
         let status: CCCryptorStatus = out.withUnsafeMutableBytes { outBuf in
             data.withUnsafeBytes { dataBuf in
                 key.withUnsafeBytes { keyBuf in
@@ -505,7 +506,7 @@ final class PluginRuntime {
                             keyBuf.baseAddress, key.count,
                             nil,
                             dataBuf.baseAddress, data.count,
-                            outBuf.baseAddress, out.count,
+                            outBuf.baseAddress, outCapacity,
                             &outLen)
                 }
             }
