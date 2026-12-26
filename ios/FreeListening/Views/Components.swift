@@ -15,7 +15,7 @@ final class CoverImageLoader: ObservableObject {
 
     deinit { task?.cancel() }
 
-    func load(urlString: String, sourceId: String? = nil) {
+    func load(url urlString: String, sourceId: String? = nil) {
         guard urlString != currentKey || image == nil else { return }
         currentKey = urlString
         task?.cancel()

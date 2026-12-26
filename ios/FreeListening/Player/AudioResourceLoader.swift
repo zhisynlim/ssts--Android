@@ -222,7 +222,7 @@ final class AudioResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSes
         if contentType == nil {
             if mime.contains("mpeg") || ext == "mp3" { contentType = AVFileType.mp3.rawValue }
             else if mime.contains("mp4") || mime.contains("m4a") || ext == "m4a" || ext == "aac" { contentType = AVFileType.m4a.rawValue }
-            else if ext == "flac" { contentType = AVFileType.flac.rawValue }
+            else if ext == "flac" { contentType = UTType("org.xiph.flac")?.identifier ?? AVFileType.m4a.rawValue }
             else if ext == "wav" { contentType = AVFileType.wav.rawValue }
             else { contentType = AVFileType.mp3.rawValue }
         }
