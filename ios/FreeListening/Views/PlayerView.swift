@@ -164,8 +164,8 @@ struct PlayerView: View {
 
     private var playbackSubtitle: String {
         if let book = player.book {
-            if let artist = book.artist, !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return artist
+            if !book.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return book.artist
             }
             return book.title
         }
@@ -533,7 +533,7 @@ struct PlayerView: View {
                 // 当前播放摘要（对应 Aloha 面板紧凑头）
                 if let book = player.book {
                     HStack(spacing: 12) {
-                        CoverImage(url: book.coverUrl ?? "", cornerRadius: 10, sourceId: book.sourceId)
+                        CoverImage(url: book.coverUrl, cornerRadius: 10, sourceId: book.sourceId)
                             .frame(width: 52, height: 52)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         VStack(alignment: .leading, spacing: 4) {
