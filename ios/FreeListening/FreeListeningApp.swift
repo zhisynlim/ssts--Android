@@ -108,6 +108,8 @@ struct RootView: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .fullScreenCover(isPresented: $showPlayer) {
             PlayerView()
+                .ignoresSafeArea()
+                .preferredColorScheme(.dark)
                 .environmentObject(settings)
                 .environmentObject(player)
                 .environmentObject(LibraryStore.shared)
