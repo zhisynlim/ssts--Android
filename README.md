@@ -1,187 +1,111 @@
-## 随身听书 iOS 版现已上架 App Store
+# 随心听书 · SuixinTingshu（iOS）
 
-**支持中国大陆及其他地区的 App Store，欢迎下载体验！**
+> Fork 自 [whykang/ssts--Android](https://github.com/whykang/ssts--Android)（随身听书），用苹果原生语言 **SwiftUI** 从零重写的 iOS 听书客户端，界面采用 **液态玻璃（Liquid Glass）** 风格，设计语言参考 [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda)。
 
-**App Store 上架版不支持插件。如需使用插件，请下载下方的 iOS IPA 安装包，自行签名后安装。**
+应用本身只是一个**播放器**，不内置任何有声内容：书籍与音频全部来自你自行安装的**听书源插件**。插件协议与上游 ssts（Android）保持一致（JavaScript 插件：`registerSource` + `host` 同步 API + DOM 选择器），因此可以直接复用上游的插件包。
 
-在 App Store 搜索「随身听书」，或扫描下方二维码下载。也可以[点击这里直接前往 App Store](https://apps.apple.com/cn/app/随身听书/id6833734340)。
+![App Icon](ios/FreeListening/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png)
 
-<a href="https://apps.apple.com/cn/app/随身听书/id6833734340">
-  <img src="assets/appstore-qrcode.png" alt="扫描二维码下载随身听书 iOS 版" width="220">
-</a>
+## ✨ 特性
 
----
+- **原生 SwiftUI，零第三方依赖**：单 app target，最低 iOS 16；iOS 26+ 自动使用系统 `glassEffect` / `GlassEffectContainer`，低版本回退到 `.ultraThinMaterial` + 高光描边的仿液态玻璃效果，并尊重「减弱透明度」辅助功能。
+- **液态玻璃界面**：悬浮玻璃胶囊底部标签栏（书架 / 发现 / 搜索 / 插件 / 我的）、浮在底栏之上的玻璃迷你播放条、毛玻璃卡片、玻璃圆形按钮；播放页以封面取色作模糊渐变背景。
+- **书架**：继续收听横向卡片（带进度条与收听时间）、书架网格、长按移出书架；每本书独立的断点续播、倍速、音量、播放模式、跳过片头片尾设置。
+- **发现**：按听书源 → 分类菜单 → 分类 Tab 浏览书单，三列封面网格，滚动到底自动加载下一页。
+- **搜索**：一次并发搜索全部已启用且支持搜索的听书源，按源分组展示结果、可筛选单源并翻页，一键加书架。
+- **插件管理**：一键安装内置示例（ShunSources，38 个听书源）、从网址安装 ZIP 插件包、从「文件」App 选择 ZIP 安装、插件与单源开关、运行日志。
+- **播放器**：AVPlayer 流式播放；后台播放（`UIBackgroundModes: audio`）与锁屏 / 控制中心（MPNowPlayingInfoCenter + MPRemoteCommandCenter）；自定义拖拽进度条；倍速 0.5x–3.0x；定时关闭（15/30/45/60/90 分钟、播完本集、再播 N 集，到点前 3 秒渐弱音量）；书签（带位置跳转）；跳过片头片尾；顺序 / 列表循环 / 单曲循环 / 随机播放；播完自动续播下一集。
+- **插件兼容层**：内置 `bridge.js`（HTML 解析 / 选择器 / 正则 / JSON 工具 / 资源解析）、`JSContext` 注入全部 `__n*` 原生钩子（同步网络请求、GBK 解码、AES-ECB、MD5/SHA256、Cookie、User-Agent、缓存、偏好存储），以及隐藏 `WKWebView` 实现的 `host.render` / `host.sniff` 网页渲染与媒体嗅探。
 
-## 关于后续插件分享的说明
+## 📥 下载未签名 IPA
 
-目前安卓版和 iOS 版以及电脑版均已支持 MCP，通过 WorkBuddy、DeepSeek Harness、Codex 等 AI 工具连接应用，基本只需一句话，就能让 AI 协助制作、调试和安装插件。例如：
+每次推送到 `main` 都会由 GitHub Actions（`macos-26` + Xcode 26 + XcodeGen）自动编译并发布：
 
-> 连接 MCP：`http://设备IP:8765/mcp`，帮我制作 `https://网站地址` 的听书源，测试通过后安装到应用中。
+- 滚动预发布：[`ipa-latest`](../../releases/tag/ipa-latest) —— 始终是最新一次构建的 `随心听书-unsigned.ipa` 与 `ipa.sha256`。
+- 打 `v*` 标签（如 `v1.0.0`）会创建对应的正式 Release 并附上同一份 IPA。
+- 也可以在 Actions 页面的 **Build Unsigned IPA** 工作流运行记录里下载 artifact `SuixinTingshu-unsigned-ipa`。
 
-**鼓励大家根据自己的需求制作插件源，供自己学习和使用。**
+> **未签名说明**：该 IPA 没有经过任何 Apple 证书签名，无法直接安装。请使用自己的证书 / Apple ID 重签后再安装，例如 [Sideloadly](https://sideloadly.io)、AltStore、TrollStore（视系统版本）、爱思助手等。App 已申请后台音频权限，Bundle ID 为 `com.freelist.tingshu`，显示名称为「随心听书」。
 
-为避免潜在的版权风险，**后续可能不再提供插件合集或下载链接**，应用本身仍将继续更新和维护。
+## 🧩 听书源插件
 
----
+应用首次启动时没有任何听书源，请到「插件」页：
 
-# 随身听书（安卓和ios版）
+1. 点 **安装内置示例**：一键装入仓库自带的 `ShunSources`（38 个示例源，来源 `plugins/ShunSources`）。
+2. 或点 **从网址安装**：粘贴插件 ZIP 直链（推荐直链已内置在插件页与导入弹窗中）。
+3. 或点 **从文件安装**：从「文件」App 选择 ZIP 插件包。
+4. 安装后可按插件 / 按单个源开关；遇到问题可在 **运行日志** 里查看 JS 日志与错误。
 
-一个聚合听书工具。程序本身只是播放器，不带任何内容：听书源来自用户导入的**插件**，也可以听自己网盘和手机里的音频。
+插件包的目录结构为一个 ZIP，内含 `manifest.json`（`name` / `version` / `author` / `description` / `scripts`）与一个或多个 JS 脚本，脚本里通过 `registerSource({...})` 注册书源，方法里可调用 `this.host.*`（`http`、`render`、`sniff`、`prefs`、`cache`、`crypto`、`utils` 等，详见上游插件文档 `docs/`）。
 
-## 下载（6.1）
+## 🛠 从源码构建
 
-- **安卓版 6.1**（Android 7.0 及以上）[64 位 ARM 推荐下载](https://github.com/whykang/ssts--Android/releases/download/v6.1/app-arm64-v8a-release.apk) · [32 位 ARM 下载](https://github.com/whykang/ssts--Android/releases/download/v6.1/app-armeabi-v7a-release.apk)
-- **iOS 插件版 6.1**（iOS 15 及以上，未签名，需自行签名安装）：[ssts-ios-6.1-unsigned.ipa](https://github.com/whykang/ssts--Android/releases/download/v6.1/ssts-ios-6.1-unsigned.ipa)
-- **ebook 电子书插件合集**（9 个书源供参考）：[ebook.zip](https://gitee.com/whykan/ssxz/raw/master/ebook.zip)
-- **听书插件包 5.7**：[Sources-v5.7.zip](https://github.com/whykang/ssts--Android/releases/download/v5.7/Sources-v5.7.zip)
-- 完整更新说明：[6.1 Release](https://github.com/whykang/ssts--Android/releases/tag/v6.1) · 历史版本：[Releases](https://github.com/whykang/ssts--Android/releases)
+环境要求：macOS + Xcode 26（iOS 26 SDK，用于 `glassEffect` 分支；更低版本 Xcode 可使用 `#if compiler(>=6.2)` 回退分支）+ [XcodeGen](https://github.com/yonaskolb/XcodeGen)。
 
-在“插件”页选择“从网址导入”，粘贴对应的直链即可；也可下载 ZIP 后从文件导入。
-
-**ebook 电子书插件直链：**
-
-```text
-https://gitee.com/whykan/ssxz/raw/master/ebook.zip
+```bash
+brew install xcodegen
+cd ios
+xcodegen generate
+open SuixinTingshu.xcodeproj   # 在 Xcode 里选自己的 Team 运行到真机
 ```
 
-**听书插件包直链：**
+命令行编译未签名版本（与 CI 一致）：
 
-```text
-https://gitee.com/whykan/ssxz/raw/master/Sources-v5.7.zip
+```bash
+cd ios
+xcodegen generate
+xcodebuild -project SuixinTingshu.xcodeproj -scheme SuixinTingshu \
+  -configuration Release -sdk iphoneos -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 ```
 
-## 最新更新（6.1）
+CI 工作流见 [`.github/workflows/ios-unsigned-ipa.yml`](.github/workflows/ios-unsigned-ipa.yml)：自动生成工程 → 编译 → 打包 `Payload/*.app` 为 `out/随心听书-unsigned.ipa` → 上传 artifact → 发布到 Release。
 
-为了更好的持续维护本软件，本版本开始加入了 pro 用户专属功能。
+### 目录结构
 
-### 🎧 播放体验
-
-- 全新设计播放界面，优化操作布局与视觉效果。
-- 新增播放器主题，支持经典、沉浸、黑胶、极简、文稿五种风格，经典模式免费，其他主题为 **Pro 专属**。
-- 新增高级音效，提供多种听感选择。**【Pro】**
-- 新增智能识别并跳过片头片尾，保留手动设置。**【Pro】**
-- 优化跳过静音算法，减少轻声、呼吸声及句尾被误删的问题。
-- 新增通知栏按钮布局，支持默认、听书、切集三种模式。
-- 优化循环播放按钮及章节切换体验。
-
-### 📝 智能文稿
-
-- 新增音频文稿识别功能，支持普通话、粤语、英语、日语及自动识别。
-- 支持文稿实时滚动、同步高亮、点击文字跳转播放。
-- 支持文稿搜索及全书搜索。
-- 支持优先读取已有字幕和内嵌歌词，不消耗识别次数。
-- 支持打开文稿时自动识别，可手动关闭。
-- 支持 HLS 分段点播音频识别，优先识别当前播放位置附近的内容。
-- 识别模型按需下载。
-- 普通用户可免费体验 3 次文稿识别。
-- 无限次文稿识别。**【Pro】**
-
-### ☁️ 网盘与阅读
-
-- 新增迅雷云盘支持。
-- 优化网盘登录页面及显示适配。
-- 优化网盘在线播放稳定性。
-- 增强 EPUB 电子书解析能力，提升本地及网盘电子书兼容性。
-
-### 🎨 界面优化
-
-- 优化书架首页、迷你播放器及底部导航栏。
-- 优化章节目录、定时关闭、倍速和音量弹窗。
-- 精简设置页面，减少冗余说明。
-- 优化小屏幕及大字号显示效果。
-
-### 🛠️ 性能优化与问题修复
-
-- 优化应用启动速度，减少启动白屏时间。
-- 优化页面加载及列表滚动流畅度。
-- 修复按集定时关闭可能导致的闪退问题。
-- 修复部分音源反复加载、暂停及循环重试问题。
-- 修复朗读过程中异常暂停及崩溃问题。
-- 优化后台播放稳定性。
-- 修复其他已知问题，提升整体使用体验。
-
-## 界面预览
-
-| 书架 | 发现 | 播放 | 插件 |
-|:---:|:---:|:---:|:---:|
-| ![书架](docs/images/library.jpg) | ![发现](docs/images/discover.jpg) | ![播放](docs/images/player.jpg) | ![插件](docs/images/plugins.jpg) |
-
-## 功能
-
-**听书源**
-
-- **插件**：从文件或网址导入 zip 插件包，一个插件可以包含多个源；支持启用、禁用、排序、删除，源的登录和设置，一键测试和调试日志
-- **网盘**：内置夸克网盘、百度网盘、阿里云盘、115 网盘和 WebDAV，在设置里开启并登录自己的账号后使用；每个文件夹是一本书，里面的音频是章节，可以指定只看某个目录
-- **本地文件**：在设置里选择手机上的一个文件夹，第一层文件夹是分类，里面的文件夹是一本本书；没有封面图时会按书名自动找封面
-- **电子书朗读**：支持本地、网盘和插件电子书，可外部打开或导入 TXT / EPUB / PDF / MOBI / AZW3 / AZW，支持选择朗读引擎、声音和语速
-- **广播电台**：插件里有“云听”的全国电台直播和回听、“全球电台”与“听听 FM”；也可以在设置里添加自己的电台
-
-**找书**
-
-- **发现**：按源浏览分类，一键切换听书源，滚动到底自动加载下一页，封面网格 / 列表两种显示
-- **聚合搜索**：多个源同时搜索，结果按源筛选；需要人机验证的源可以在应用内完成验证
-- **书架**：收藏的书和最近播放，记住每本书及每一集的播放位置，支持分类与连载 / 完本状态
-- **云同步**：通过坚果云（WebDAV）在安卓、iOS、Mac 之间同步书架、播放记录、每集进度、书签和手动封面；可选同步插件及删除记录，默认关闭
-
-**播放**
-
-- 后台播放，通知栏 / 锁屏 / 耳机控制
-- 每集独立断点续播；自动续播下一集从头开始，手动选集恢复进度；目录显示收听状态
-- 倍速 0.5x – 3x、音量 0 – 500%，每本书记住自己的倍速和音量；可以跳过静音
-- 下载到本机离线听，可以按区间下载；播放时自动预缓存后面几集
-- 详细听书统计：按书排行、24 小时时段、星期分布、连续打卡与 12 周热力图
-- 书签：记下某一集的某个位置，可以写备注
-- 快进快退（步长可调）
-- 定时关闭：本集结束后、播完几集、预设时长或自定义分钟数，结束前音量渐弱，摇一摇重新计时
-- 顺序播放、单曲循环、列表循环，每本书独立记忆并支持云同步
-- 单书跳过片头片尾
-- 章节倒序、按标题筛选、定位到上次听到的位置
-
-**界面**
-
-- 浅色、深色、跟随系统
-- 7 种主题色
-
-## 插件
-
-这个仓库放的是插件相关的部分：开发文档、示例插件的源码和打好的插件包。
-
-- 📦 [Sources-v5.7.zip](https://github.com/whykang/ssts--Android/releases/download/v5.7/Sources-v5.7.zip)：打好的插件包（5.7），下载后在 App 的“插件”页点 `+` →“从文件导入 zip”
-
-- 📖 [插件开发指南](docs/plugin-development.md)：插件包结构、源的写法、宿主提供的能力、调试和打包
-- 🧩 [plugins/ShunSources](plugins/ShunSources)：示例插件的源码，覆盖了文档里提到的大部分写法
-
-插件是一个 zip，里面放一个 `manifest.json` 和若干 JavaScript 脚本，脚本里用 `registerSource({...})` 注册源：
-
-```js
-registerSource({
-  id: '0f9c0b5c2d7e4c1b9a0e6f3a2b1c4d5e',
-  name: '我的站点',
-  url: 'https://example.com',
-
-  search: function (keywords, page) {
-    var doc = this.host.getHtml('https://example.com/search?q=' + encodeURIComponent(keywords) + '&p=' + page);
-    var books = doc.select('.item').map(function (e) {
-      return { coverUrl: e.first('img').absUrl('src'), bookUrl: e.first('a').absUrl('href'), title: e.first('h3').text() };
-    });
-    return { books: books, totalPage: page };
-  },
-
-  bookDetail: function (bookUrl) {
-    var doc = this.host.getHtml(bookUrl);
-    return { episodes: doc.select('#playlist a').map(function (a) { return { title: a.text(), url: a.absUrl('href') }; }) };
-  },
-
-  audio: function (episodeUrl) {
-    return this.host.getHtml(episodeUrl).first('audio').absUrl('src');
-  }
-});
+```
+ios/
+├── project.yml                     # XcodeGen 工程描述
+└── FreeListening/
+    ├── FreeListeningApp.swift      # @main 入口 + RootView + 底部玻璃标签栏 + 迷你播放条
+    ├── Info.plist
+    ├── Models/Models.swift         # Book / Episode / 进度 / 书签 / 播放设置 / 分类与详情
+    ├── Store/LibraryStore.swift    # 书架、进度、书签、单书设置、章节缓存（library.json）
+    ├── Store/SettingsStore.swift   # 外观、强调色、UA、默认倍速、快进快退等
+    ├── Player/PlayerController.swift # AVPlayer 播放核心、队列、定时关闭、锁屏控制
+    ├── Plugin/
+    │   ├── PluginManager.swift     # 插件安装 / 启停 / 运行时管理与调用
+    │   ├── JSBridge.swift          # JSContext + 全部 __n* 原生钩子
+    │   ├── WebRenderer.swift       # 隐藏 WKWebView：render / sniff / webViewUA
+    │   ├── ZipReader.swift         # 轻量 ZIP 读取（store / deflate）
+    │   └── PluginModels.swift
+    ├── Views/
+    │   ├── Theme.swift             # 背景、液态玻璃组件、FlowLayout、时间格式
+    │   ├── Components.swift        # 封面、进度条、章节行、Toast 等
+    │   ├── ShelfView.swift         # 书架 / 继续收听
+    │   ├── DiscoverView.swift      # 发现（分类浏览）
+    │   ├── SearchView.swift        # 聚合搜索
+    │   ├── BookDetailView.swift    # 书籍详情 + 章节列表
+    │   ├── PlayerView.swift        # 播放页 + 章节 / 定时 / 片头尾 / 书签弹窗
+    │   ├── PluginsView.swift       # 插件与听书源管理、导入弹窗、日志
+    │   └── SettingsView.swift      # 我的（外观 / 播放 / 网络 UA / 数据 / 关于）
+    └── Resources/
+        ├── bridge.js               # 插件运行桥（DOM 引擎 + host + JSON 工具）
+        └── BuiltinPlugins/ShunSources/  # 内置示例插件（以文件夹引用打进 bundle）
 ```
 
-完整说明见[插件开发指南](docs/plugin-development.md)。
+## ⚠️ 已知限制
 
-## 说明
+- IPA 未签名，必须自签；没有申请任何苹果开发者能力（如 iCloud、推送）。
+- 插件页的「安装内置示例」直接读取 bundle 内的原始 JS 文件，不经过 ZIP；从网址 / 文件导入的 ZIP 包中的 deflate 条目依赖系统的 Compression 框架解码，个别压缩工具打出的包如遇解析失败，请用系统访达或 `zip -r` 重新打包。
+- 插件为第三方站点解析脚本，站点改版、需要登录或版权限制都可能导致某个源失效，请在插件页单独关闭它。
+- 仅支持 iPhone 竖屏为主；iPad 可运行但布局未专门适配。
 
-本程序只是播放器，不提供任何内容，所有音频都来自插件访问的第三方网站或用户自己的网盘和文件，请支持正版。
-插件脚本会在本机访问网络，请只导入你信任的来源提供的插件。
+## 🙏 致谢
 
+- [whykang/ssts--Android](https://github.com/whykang/ssts--Android)：上游「随身听书」，提供了插件协议、插件示例与全部设计理念。
+- [Wow-CaiCai/Coda](https://github.com/Wow-CaiCai/Coda)：液态玻璃 UI 与 iOS 工程配置（XcodeGen + macOS 26 runner）的主要参考。
+
+## 📄 版权与免责声明
+
+本项目仅供学习与交流。应用不提供任何有声内容，所有书籍、音频与解析规则均来自用户自行安装的第三方插件；请支持正版、尊重版权，因使用第三方插件产生的一切后果由使用者自行承担。

@@ -1,0 +1,49 @@
+name: SuixinTingshu
+options:
+  bundleIdPrefix: com.freelist
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    DEVELOPMENT_TEAM: ""
+targets:
+  SuixinTingshu:
+    type: application
+    platform: iOS
+    sources:
+      - path: FreeListening
+        excludes:
+          - Info.plist
+          - Resources/BuiltinPlugins
+      # 以文件夹引用的方式整体拷进 bundle：BuiltinPlugins/ShunSources/*.js
+      - path: FreeListening/Resources/BuiltinPlugins
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.freelist.tingshu
+        PRODUCT_NAME: SuixinTingshu
+        INFOPLIST_FILE: FreeListening/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        ENABLE_BITCODE: "NO"
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+schemes:
+  SuixinTingshu:
+    build:
+      targets:
+        SuixinTingshu: all
+    archive:
+      config: Release

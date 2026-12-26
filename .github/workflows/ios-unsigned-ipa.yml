@@ -1,0 +1,127 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build 随心听书 (unsigned IPA)
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          set -e
+          ls -d /Applications/Xcode*.app || true
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$XCODE_APP" ]; then
+            echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build (Release, unsigned, iphoneos)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project SuixinTingshu.xcodeproj \
+            -scheme SuixinTingshu \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee build.log | tail -n 120
+          echo "----- build result -----"
+          ls -la build/Build/Products/Release-iphoneos/ || true
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app found in build products"
+            exit 1
+          fi
+          echo "App: $APP_PATH"
+          mkdir -p out/Payload
+          rm -rf out/Payload/*.app
+          cp -R "$APP_PATH" out/Payload/
+          # 确认关键资源确实打进了 bundle
+          ls -la "out/Payload/$(basename "$APP_PATH")" | head -40
+          cd out
+          zip -r -q -y "随心听书-unsigned.ipa" Payload
+          ls -lh "随心听书-unsigned.ipa"
+          shasum -a 256 "随心听书-unsigned.ipa" | tee ipa.sha256
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SuixinTingshu-unsigned-ipa
+          path: |
+            out/随心听书-unsigned.ipa
+            out/ipa.sha256
+          if-no-files-found: error
+
+      - name: Publish rolling pre-release (main)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="由 GitHub Actions 自动构建的**未签名 IPA**（$(date -u '+%Y-%m-%d %H:%M UTC')，提交 ${GITHUB_SHA::7}）。
+          安装前需要用你自己的证书签名（例如 Sideloadly、AltStore、TrollStore 或爱思助手）。"
+          if ! gh release view ipa-latest >/dev/null 2>&1; then
+            gh release create ipa-latest --prerelease --target "$GITHUB_SHA" \
+              --title "随心听书 · 最新未签名 IPA" --notes "$NOTES"
+          fi
+          gh release upload ipa-latest "out/随心听书-unsigned.ipa" "out/ipa.sha256" --clobber
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="随心听书 ${TAG} 未签名 IPA。
+          安装前需要用你自己的证书签名（例如 Sideloadly、AltStore、TrollStore 或爱思助手）。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "out/随心听书-unsigned.ipa" "out/ipa.sha256" --clobber
+          else
+            gh release create "$TAG" "out/随心听书-unsigned.ipa" "out/ipa.sha256" \
+              --title "随心听书 ${TAG}" --notes "$NOTES"
+          fi

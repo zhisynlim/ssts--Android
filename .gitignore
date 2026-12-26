@@ -1,1 +1,10 @@
 .DS_Store
+
+# iOS / XcodeGen
+ios/build/
+ios/SuixinTingshu.xcodeproj/
+ios/*.xcodeproj
+ios/*.xcworkspace
+DerivedData/
+*.xcuserstate
+.DS_Store
