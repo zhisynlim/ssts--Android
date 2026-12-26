@@ -21,7 +21,7 @@
 
 每次推送到 `main` 都会由 GitHub Actions（`macos-26` + Xcode 26 + XcodeGen）自动编译并发布：
 
-- 滚动预发布：[`ipa-latest`](../../releases/tag/ipa-latest) —— 始终是最新一次构建的 `随心听书-unsigned.ipa` 与 `ipa.sha256`。
+- 滚动预发布：[`ipa-latest`](../../releases/tag/ipa-latest) —— 始终是最新一次构建的 `SuixinTingshu-unsigned.ipa` 与 `ipa.sha256`。
 - 打 `v*` 标签（如 `v1.0.0`）会创建对应的正式 Release 并附上同一份 IPA。
 - 也可以在 Actions 页面的 **Build Unsigned IPA** 工作流运行记录里下载 artifact `SuixinTingshu-unsigned-ipa`。
 
@@ -59,7 +59,7 @@ xcodebuild -project SuixinTingshu.xcodeproj -scheme SuixinTingshu \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 ```
 
-CI 工作流见 [`.github/workflows/ios-unsigned-ipa.yml`](.github/workflows/ios-unsigned-ipa.yml)：自动生成工程 → 编译 → 打包 `Payload/*.app` 为 `out/随心听书-unsigned.ipa` → 上传 artifact → 发布到 Release。
+CI 工作流见 [`.github/workflows/ios-unsigned-ipa.yml`](.github/workflows/ios-unsigned-ipa.yml)：自动生成工程 → 编译 → 打包 `Payload/*.app` 为 `out/SuixinTingshu-unsigned.ipa` → 上传 artifact → 发布到 Release。
 
 ### 目录结构
 

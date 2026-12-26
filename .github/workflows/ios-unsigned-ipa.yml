@@ -80,16 +80,16 @@ jobs:
           # 确认关键资源确实打进了 bundle
           ls -la "out/Payload/$(basename "$APP_PATH")" | head -40
           cd out
-          zip -r -q -y "随心听书-unsigned.ipa" Payload
-          ls -lh "随心听书-unsigned.ipa"
-          shasum -a 256 "随心听书-unsigned.ipa" | tee ipa.sha256
+          zip -r -q -y "SuixinTingshu-unsigned.ipa" Payload
+          ls -lh "SuixinTingshu-unsigned.ipa"
+          shasum -a 256 "SuixinTingshu-unsigned.ipa" | tee ipa.sha256
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: SuixinTingshu-unsigned-ipa
           path: |
-            out/随心听书-unsigned.ipa
+            out/SuixinTingshu-unsigned.ipa
             out/ipa.sha256
           if-no-files-found: error
 
@@ -105,7 +105,14 @@ jobs:
             gh release create ipa-latest --prerelease --target "$GITHUB_SHA" \
               --title "随心听书 · 最新未签名 IPA" --notes "$NOTES"
           fi
-          gh release upload ipa-latest "out/随心听书-unsigned.ipa" "out/ipa.sha256" --clobber
+          # 清理旧资源（例如早期上传时中文文件名被吞掉的 -unsigned.ipa）
+          for a in $(gh release view ipa-latest --json assets -q '.assets[].name'); do
+            case "$a" in
+              SuixinTingshu-unsigned.ipa|ipa.sha256) ;;
+              *) gh release delete-asset ipa-latest "$a" -y || true ;;
+            esac
+          done
+          gh release upload ipa-latest "out/SuixinTingshu-unsigned.ipa" "out/ipa.sha256" --clobber
 
       - name: Publish tagged release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -117,8 +124,8 @@ jobs:
           NOTES="随心听书 ${TAG} 未签名 IPA。
           安装前需要用你自己的证书签名（例如 Sideloadly、AltStore、TrollStore 或爱思助手）。"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "out/随心听书-unsigned.ipa" "out/ipa.sha256" --clobber
+            gh release upload "$TAG" "out/SuixinTingshu-unsigned.ipa" "out/ipa.sha256" --clobber
           else
-            gh release create "$TAG" "out/随心听书-unsigned.ipa" "out/ipa.sha256" \
+            gh release create "$TAG" "out/SuixinTingshu-unsigned.ipa" "out/ipa.sha256" \
               --title "随心听书 ${TAG}" --notes "$NOTES"
           fi
