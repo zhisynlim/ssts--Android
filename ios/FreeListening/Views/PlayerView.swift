@@ -26,36 +26,33 @@ struct PlayerView: View {
     private let modeOptions: [PlayMode] = [.sequential, .shuffle, .repeatOne, .repeatAll]
 
     var body: some View {
-        // Aloha 标准结构：外层 GeometryReader 读真实安全区，内层忽略安全区铺满整个窗口画布。
-        GeometryReader { outer in
-            let insets = outer.safeAreaInsets
-            GeometryReader { canvas in
-                let W = canvas.size.width
-                let H = canvas.size.height
-                ZStack {
-                    playerBackground(width: W, height: H)
+        GeometryReader { geo in
+            // geo 为忽略安全区后的全窗口尺寸；安全区数值直接从 UIWindow 读取，避免被 ignoresSafeArea 清零
+            let W = max(geo.size.width, UIScreen.main.bounds.width)
+            let H = max(geo.size.height, UIScreen.main.bounds.height)
+            ZStack {
+                playerBackground(width: W, height: H)
 
-                    mainContent(width: W, safeHeight: H - insets.top - insets.bottom, insets: insets)
+                mainCanvas(W: W, H: H)
 
-                    if showQueue {
-                        queueOverlay(width: W, height: H, topInset: insets.top, bottomInset: insets.bottom)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            .zIndex(4)
+                if showQueue {
+                    let ins = windowSafeInsets()
+                    queueOverlay(width: W, height: H, topInset: ins.top, bottomInset: ins.bottom)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .zIndex(4)
+                }
+            }
+            .frame(width: W, height: H)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 30).onEnded { value in
+                    guard !showQueue else { return }
+                    if value.translation.height > 135 && abs(value.translation.width) < 60 {
+                        dismiss()
                     }
                 }
-                .frame(width: W, height: H)
-                .clipped()
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 30).onEnded { value in
-                        guard !showQueue else { return }
-                        if value.translation.height > 130 && abs(value.translation.width) < 60 {
-                            dismiss()
-                        }
-                    }
-                )
-            }
-            .ignoresSafeArea()
+            )
         }
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
@@ -102,59 +99,94 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - 主页布局（AlohaMusic 标准页比例）
+    // MARK: - 精确画布定位（按 AlohaMusic 参考机 393×852pt 实测坐标建模）
 
-    private func mainContent(width W: CGFloat, safeHeight: CGFloat, insets: EdgeInsets) -> some View {
-        // 窄屏左右留白 24pt（同 Aloha inset=24），大屏收窄边距至 32pt 上限
-        let inset: CGFloat = W < 600 ? 24 : min(32, W * 0.04)
-        let contentW = max(0, min(W - inset * 2, 960))
-        // 顶部把手预留 44pt 安全距离，底部留 10pt
-        let usableH = max(360, safeHeight - 44 - 10)
-        // 其余固定块（标题行 62 + 进度区 78 + 控制行 84 + 底栏 54 + 弹性间距至少 52）≈ 330pt
-        let coverSide = min(contentW, max(148, usableH - 340))
-        let book = player.book
+    private func windowSafeInsets() -> EdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for ws in scenes where ws.activationState == .foregroundActive {
+            if let win = ws.windows.first(where: { $0.isKeyWindow }) ?? ws.windows.first {
+                let i = win.safeAreaInsets
+                if i.top > 0 { return EdgeInsets(top: i.top, leading: i.left, bottom: i.bottom, trailing: i.right) }
+            }
+        }
+        // 兜底：常见刘海/灵动岛机型安全区
+        let fullH = UIScreen.main.bounds.height
+        let top: CGFloat = fullH >= 800 ? 59 : 47
+        return EdgeInsets(top: top, leading: 0, bottom: 34, trailing: 0)
+    }
 
-        return VStack(spacing: 0) {
-            Spacer(minLength: 10)
+    private func mainCanvas(W: CGFloat, H: CGFloat) -> some View {
+        let ins = windowSafeInsets()
+        // 参考机实测（393×852，safeTop=59，safeBottom=34）：
+        // 把手中心 66，封面顶 136.3（345×345），标题/副标题块中心 ~546，进度条 603，时间 643，状态 666，三键 698.5，底栏 785.8
+        let contentW = max(0, min(W - 48, 960))
+        let bottomCenterY = H - ins.bottom - 32.2
+        let transportCenterY = bottomCenterY - 87.3
+        let statusCenterY = transportCenterY - 32.2
+        let timeCenterY = statusCenterY - 23
+        let barCenterY = timeCenterY - 40
+
+        // 小屏按比例压缩封面以下间距，大屏不放大
+        let refSafeH: CGFloat = 759
+        let curSafeH = max(420, H - ins.top - ins.bottom)
+        let gapScale = min(1, max(0.72, curSafeH / refSafeH))
+
+        // bar 距 coverBottom 122*gapScale，header 距 coverBottom 64.5*gapScale
+        let coverTopTarget = ins.top + 77.3
+        let coverBottomFromBar = barCenterY - 122 * gapScale
+        let headerCenterYFixed = coverBottomFromBar + 64.5 * gapScale
+
+        let idealCoverSide = (coverBottomFromBar - coverTopTarget)
+        let coverSide = max(112, min(contentW, idealCoverSide))
+        let coverCenterY = coverTopTarget + coverSide / 2
+
+        return ZStack {
+            // 顶部把手（点击收起播放页）
+            Button { dismiss() } label: {
+                Capsule()
+                    .fill(Color.white.opacity(0.35))
+                    .frame(width: 36, height: 5)
+                    .frame(width: 120, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .position(x: W / 2, y: ins.top + 8)
 
             coverView(side: coverSide)
+                .position(x: W / 2, y: coverCenterY)
 
-            Spacer(minLength: 22)
+            headerRow(width: contentW)
+                .position(x: W / 2, y: headerCenterYFixed)
 
-            headerRow(width: contentW, book: book)
-                .frame(height: 62)
+            scrubberBar(width: contentW)
+                .position(x: W / 2, y: barCenterY)
 
-            Spacer(minLength: 14)
+            timeRow(width: contentW)
+                .position(x: W / 2, y: timeCenterY)
 
-            progressBlock(width: contentW)
-                .frame(height: 78, alignment: .top)
-
-            Spacer(minLength: 8)
+            statusRow(width: contentW)
+                .position(x: W / 2, y: statusCenterY)
 
             transportRow()
-                .frame(height: 84)
+                .position(x: W / 2, y: transportCenterY)
 
-            Spacer(minLength: 8)
-
-            bottomFunctionBar(width: contentW, book: book)
-                .frame(height: 50)
+            bottomFunctionBar()
+                .position(x: W / 2, y: bottomCenterY)
         }
-        .frame(width: contentW, height: usableH, alignment: .top)
-        .padding(.top, insets.top + 44)
-        .frame(width: W, height: insets.top + safeHeight + insets.bottom, alignment: .top)
+        .frame(width: W, height: H)
     }
 
     private func coverView(side: CGFloat) -> some View {
         Color.clear
             .frame(width: side, height: side)
             .overlay {
-                CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 14, sourceId: player.book?.sourceId)
+                CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 14, sourceId: player.book?.sourceId, darkPlaceholder: true)
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .shadow(color: .black.opacity(0.38), radius: 18, x: 0, y: 12)
             .scaleEffect(player.isPlaying ? 1.0 : 0.94)
             .animation(.spring(response: 0.5, dampingFraction: 0.74), value: player.isPlaying)
-            .frame(width: side, height: side)
+            .fixedSize()
     }
 
     private var playbackTitle: String {
@@ -172,14 +204,14 @@ struct PlayerView: View {
         return "随心听书"
     }
 
-    private func headerRow(width: CGFloat, book: Book?) -> some View {
+    private func headerRow(width: CGFloat) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(playbackTitle)
                     .font(.system(size: 25, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.72)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(playbackSubtitle)
                     .font(.system(size: 16, weight: .regular))
@@ -189,35 +221,32 @@ struct PlayerView: View {
             }
             .layoutPriority(1)
 
-            // 红心位置改为「加入书架」：未入书架为线框书签，入书架后实心强调色
-            if let book = book {
+            // 加入书架：用书架图标 books.vertical，与底部「添加书签」的 bookmark 图标明确区分
+            if let book = player.book {
+                let onShelf = library.isOnShelf(book)
                 Button {
-                    let wasOn = library.isOnShelf(book)
                     library.toggleShelf(book)
-                    toastMessage = wasOn ? "已移出书架" : "已加入书架"
+                    toastMessage = onShelf ? "已移出书架" : "已加入书架"
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 } label: {
-                    let onShelf = library.isOnShelf(book)
-                    Image(systemName: onShelf ? "bookmark.fill" : "bookmark")
+                    Image(systemName: onShelf ? "books.vertical.fill" : "books.vertical")
                         .font(.system(size: 23, weight: .medium))
                         .foregroundStyle(onShelf ? settings.accentColor : Color.white.opacity(0.88))
                         .frame(width: 38, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(library.isOnShelf(book) ? "移出书架" : "加入书架")
+                .accessibilityLabel(onShelf ? "移出书架" : "加入书架")
 
                 moreMenu()
             }
         }
-        .frame(width: width)
+        .frame(width: width, height: 56)
     }
 
     private func moreMenu() -> some View {
         Menu {
-            Button {
-                showSleepSheet = true
-            } label: {
+            Button { showSleepSheet = true } label: {
                 Label(player.sleepRemaining > 0 || player.sleepMode != .off ? "睡眠定时（已开启）" : "睡眠定时", systemImage: "moon.zzz")
             }
             Button { addCurrentBookmark() } label: {
@@ -254,68 +283,68 @@ struct PlayerView: View {
         .accessibilityLabel("更多选项")
     }
 
-    // MARK: - 进度条与状态行（同 Aloha 粗胶囊无大圆头 + 左时间/右剩余 + 下方状态文案）
+    // MARK: - 进度条 / 时间行 / 状态行（各自独立定宽，精确落位）
 
     private var progressValue: Double {
         if draggingProgress { return dragTime }
         return player.currentTime
     }
 
-    private func progressBlock(width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            GeometryReader { geo in
-                let dur = player.duration > 0 ? player.duration : 1
-                let ratio = min(1, max(0, progressValue / dur))
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.22)).frame(height: 5)
-                    Capsule().fill(Color.white.opacity(0.94))
-                        .frame(width: max(6, geo.size.width * (player.duration > 0 ? ratio : 0)), height: 5)
-                }
-                .frame(height: 5, alignment: .center)
-                .contentShape(Rectangle().inset(by: -14))
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !draggingProgress {
-                                dragTime = player.currentTime
-                                draggingProgress = true
-                            }
-                            let r = min(1, max(0, value.location.x / max(1, geo.size.width)))
-                            dragTime = r * player.duration
-                        }
-                        .onEnded { value in
-                            let r = min(1, max(0, value.location.x / max(1, geo.size.width)))
-                            let target = r * player.duration
-                            draggingProgress = false
-                            player.seek(to: target)
-                        }
-                )
+    private func scrubberBar(width: CGFloat) -> some View {
+        GeometryReader { geo in
+            let dur = player.duration > 0 ? player.duration : 1
+            let ratio = min(1, max(0, progressValue / dur))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.24)).frame(height: 5)
+                Capsule().fill(Color.white.opacity(0.95))
+                    .frame(width: max(6, geo.size.width * (player.duration > 0 ? ratio : 0)), height: 5)
             }
-            .frame(height: 28)
-            .padding(.top, 0)
-
-            HStack {
-                Text(timeString(progressValue))
-                Spacer()
-                Text(player.duration > 0 ? "-" + timeString(max(0, player.duration - progressValue)) : "--:--")
-            }
-            .font(.system(size: 14))
-            .monospacedDigit()
-            .foregroundStyle(Color.white.opacity(0.66))
-
-            Text(statusText)
-                .font(.system(size: 13))
-                .foregroundStyle(Color.white.opacity(0.48))
-                .lineLimit(1)
-                .padding(.top, 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 5, alignment: .center)
+            .contentShape(Rectangle().inset(by: -14))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !draggingProgress {
+                            dragTime = player.currentTime
+                            draggingProgress = true
+                        }
+                        let r = min(1, max(0, value.location.x / max(1, geo.size.width)))
+                        dragTime = r * player.duration
+                    }
+                    .onEnded { value in
+                        let r = min(1, max(0, value.location.x / max(1, geo.size.width)))
+                        let target = r * player.duration
+                        draggingProgress = false
+                        player.seek(to: target)
+                    }
+            )
         }
-        .frame(width: width, alignment: .leading)
+        .frame(width: width, height: 28)
+    }
+
+    private func timeRow(width: CGFloat) -> some View {
+        HStack {
+            Text(timeString(progressValue))
+            Spacer()
+            Text(player.duration > 0 ? "-" + timeString(max(0, player.duration - progressValue)) : "--:--")
+        }
+        .font(.system(size: 14))
+        .monospacedDigit()
+        .foregroundStyle(Color.white.opacity(0.66))
+        .frame(width: width, height: 18)
+    }
+
+    private func statusRow(width: CGFloat) -> some View {
+        Text(statusText)
+            .font(.system(size: 13))
+            .foregroundStyle(player.errorMessage != nil ? Color(red: 1.0, green: 0.62, blue: 0.52) : Color.white.opacity(0.50))
+            .lineLimit(1)
+            .frame(width: width, height: 16, alignment: .leading)
     }
 
     private var statusText: String {
         if let err = player.errorMessage, !err.isEmpty {
-            return "加载受阻，点中间重试：\(err)"
+            return "加载受阻，点中间按钮重试"
         }
         if player.isLoading || player.isResolving {
             return player.loadingStage.isEmpty ? "正在寻找最佳渠道…" : player.loadingStage
@@ -333,11 +362,10 @@ struct PlayerView: View {
         return mode.title
     }
 
-    // MARK: - 三键主控行（上一集 / 大号白色播放暂停或加载转圈 / 下一集）
+    // MARK: - 三键主控行（固定槽宽 72 + 间距 34 => 中心间距 106，中心点精确对称）
 
     private func transportRow() -> some View {
-        HStack {
-            Spacer()
+        HStack(spacing: 34) {
             Button { player.previous() } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 30))
@@ -347,8 +375,6 @@ struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("上一集")
-
-            Spacer()
 
             Group {
                 if player.errorMessage != nil {
@@ -377,8 +403,7 @@ struct PlayerView: View {
                     .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
                 }
             }
-
-            Spacer()
+            .frame(width: 72, height: 72)
 
             Button { player.next() } label: {
                 Image(systemName: "forward.fill")
@@ -389,21 +414,18 @@ struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("下一集")
-
-            Spacer()
         }
-        .frame(maxWidth: .infinity, alignment: .center)
+        .fixedSize()
     }
 
-    // MARK: - 底部五功能键（模式 / 倍速 / 片头尾 / 书签 / 节目列表）
+    // MARK: - 底部五功能键（固定 44 槽宽 + 21 间距 => 步长精确 65pt，居中不偏移）
 
-    private func bottomFunctionBar(width: CGFloat, book: Book?) -> some View {
-        let settingsNow = book.map { library.settings(for: $0.id) } ?? BookPlaybackSettings()
-        let skipActive = settingsNow.skipIntroEnabled || settingsNow.skipOutroEnabled
-        let mode = settingsNow.playMode
+    private func bottomFunctionBar() -> some View {
+        let s = player.book.map { library.settings(for: $0.id) } ?? BookPlaybackSettings()
+        let mode = s.playMode
+        let skipActive = s.skipIntroEnabled || s.skipOutroEnabled
 
-        return HStack {
-            Spacer()
+        return HStack(spacing: 21) {
             // 1. 播放模式：顺序播放 / 随机播放 / 单曲循环 / 列表循环
             Menu {
                 ForEach(modeOptions, id: \.self) { m in
@@ -419,18 +441,15 @@ struct PlayerView: View {
                     }
                 }
             } label: {
-                Image(systemName: mode.icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 32)
-                    .background(Capsule().fill(mode != .sequential ? Color.white.opacity(0.20) : Color.clear))
-                    .frame(width: 56, height: 44)
-                    .contentShape(Rectangle())
+                bottomSlot(active: mode != .sequential) {
+                    Image(systemName: mode.icon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
             .accessibilityLabel("播放模式，当前\(mode.title)")
 
-            Spacer()
-            // 2. 倍数播放：0.5x / 1.0x / 1.5x / 2.0x / 2.5x / 3.0x
+            // 2. 倍速播放：0.5 / 1.0 / 1.5 / 2.0 / 2.5 / 3.0x
             Menu {
                 ForEach(speedOptions, id: \.self) { sp in
                     Button {
@@ -445,42 +464,33 @@ struct PlayerView: View {
                     }
                 }
             } label: {
-                Text(speedLabel(player.rate))
-                    .font(.system(size: 14, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .background(Capsule().fill(Color.white.opacity(player.rate != 1.0 ? 0.24 : 0.13)))
-                    .frame(minWidth: 56, minHeight: 44)
-                    .contentShape(Rectangle())
+                bottomSlot(active: player.rate != 1.0) {
+                    Text(speedLabel(player.rate))
+                        .font(.system(size: 13.5, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
             }
             .accessibilityLabel("倍速播放，当前\(speedLabel(player.rate))")
 
-            Spacer()
-            // 3. 跳过片头片尾（自定义跳过秒数）
-            Button {
-                showSkipSheet = true
-            } label: {
-                Image(systemName: "forward.frame")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 32)
-                    .background(Capsule().fill(skipActive ? Color.white.opacity(0.22) : Color.clear))
-                    .frame(width: 56, height: 44)
-                    .contentShape(Rectangle())
+            // 3. 跳过片头片尾
+            Button { showSkipSheet = true } label: {
+                bottomSlot(active: skipActive) {
+                    Image(systemName: "forward.frame")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("跳过片头片尾")
 
-            Spacer()
-            // 4. 添加书签
+            // 4. 添加书签（bookmark 图标，与加入书架 books.vertical 区分）
             Button { addCurrentBookmark() } label: {
-                Image(systemName: bookmarkFlash ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(bookmarkFlash ? settings.accentColor : Color.white)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                bottomSlot(active: bookmarkFlash, capsuleBg: bookmarkFlash) {
+                    Image(systemName: bookmarkFlash ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(bookmarkFlash ? settings.accentColor : Color.white)
+                }
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -489,35 +499,37 @@ struct PlayerView: View {
             }
             .accessibilityLabel("添加书签")
 
-            Spacer()
             // 5. 节目列表
             Button {
                 withAnimation(.easeInOut(duration: 0.28)) { showQueue = true }
             } label: {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 32)
-                    .background(Capsule().fill(showQueue ? Color.white.opacity(0.24) : Color.clear))
-                    .frame(width: 56, height: 44)
-                    .contentShape(Rectangle())
+                bottomSlot(active: showQueue) {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel("节目列表")
-
-            Spacer()
         }
-        .frame(width: width, height: 50)
+        .fixedSize()
     }
 
-    // MARK: - 节目列表（封面模糊全屏背景，无上下白条）
+    private func bottomSlot<Content: View>(active: Bool, capsuleBg: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(width: 44, height: 30)
+            .background(Capsule().fill((active || capsuleBg) ? Color.white.opacity(0.14) : Color.clear))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    // MARK: - 节目列表
 
     private func queueOverlay(width: CGFloat, height: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         ZStack {
-            Color.black.opacity(0.38)
+            Color.black.opacity(0.34)
 
             VStack(spacing: 0) {
-                // 顶部把手
                 Button {
                     withAnimation(.easeInOut(duration: 0.28)) { showQueue = false }
                 } label: {
@@ -528,12 +540,10 @@ struct PlayerView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 2)
 
-                // 当前播放摘要（对应 Aloha 面板紧凑头）
                 if let book = player.book {
                     HStack(spacing: 12) {
-                        CoverImage(url: book.coverUrl, cornerRadius: 10, sourceId: book.sourceId)
+                        CoverImage(url: book.coverUrl, cornerRadius: 10, sourceId: book.sourceId, darkPlaceholder: true)
                             .frame(width: 52, height: 52)
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         VStack(alignment: .leading, spacing: 4) {
@@ -565,7 +575,6 @@ struct PlayerView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, 4)
                     .padding(.bottom, 12)
                 }
 
@@ -620,7 +629,7 @@ struct PlayerView: View {
                                                 .font(.system(size: 16, weight: current ? .semibold : .medium))
                                                 .foregroundStyle(current ? settings.accentColor : Color.white)
                                                 .lineLimit(1)
-                                            Text("\(ep.title.isEmpty ? "" : "第 \(idx + 1) 集 · ")\(player.book?.title ?? "")")
+                                            Text("第 \(idx + 1) 集 · \(player.book?.title ?? "")")
                                                 .font(.system(size: 12))
                                                 .foregroundStyle(Color.white.opacity(0.48))
                                                 .lineLimit(1)
@@ -664,22 +673,21 @@ struct PlayerView: View {
         )
     }
 
-    // MARK: - 背景（封面模糊晕染 + 上下暗角渐变，全画布铺满）
+    // MARK: - 全屏封面模糊背景（深色底 + 暗角渐变，绝无灰白底或白条）
 
     private func playerBackground(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.20, green: 0.16, blue: 0.14), Color(red: 0.07, green: 0.07, blue: 0.09)],
+            LinearGradient(colors: [Color(red: 0.16, green: 0.13, blue: 0.12), Color(red: 0.06, green: 0.06, blue: 0.08)],
                            startPoint: .top, endPoint: .bottom)
-            CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 0, sourceId: player.book?.sourceId)
-                .frame(width: width * 1.3, height: height * 1.3)
-                .scaleEffect(1.5)
+            CoverImage(url: player.book?.coverUrl ?? "", cornerRadius: 0, sourceId: player.book?.sourceId, darkPlaceholder: true)
+                .frame(width: width, height: height)
+                .scaleEffect(2.0)
                 .blur(radius: 70)
-                .saturation(1.45)
-                .opacity(0.88)
+                .saturation(1.4)
             LinearGradient(stops: [
-                .init(color: Color.black.opacity(0.18), location: 0),
-                .init(color: Color.black.opacity(0.28), location: 0.45),
-                .init(color: Color.black.opacity(0.62), location: 1)
+                .init(color: Color.black.opacity(0.20), location: 0),
+                .init(color: Color.black.opacity(0.34), location: 0.45),
+                .init(color: Color.black.opacity(0.68), location: 1)
             ], startPoint: .top, endPoint: .bottom)
         }
         .frame(width: width, height: height)
